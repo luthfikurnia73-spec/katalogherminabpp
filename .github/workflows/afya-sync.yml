@@ -55,6 +55,10 @@ jobs:
         if: env.SKIP != '1' && env.MODE != 'booking'
         working-directory: afya-worker
         run: node afya-sync-worker.js --mode=jadwal
+      - name: Proses verifikasi data pasien
+        if: env.SKIP != '1' && env.MODE != 'jadwal'
+        working-directory: afya-worker
+        run: node afya-sync-worker.js --mode=verifikasi
       - name: Proses antrean booking ke AFYA
         if: env.SKIP != '1' && env.MODE != 'jadwal'
         working-directory: afya-worker
