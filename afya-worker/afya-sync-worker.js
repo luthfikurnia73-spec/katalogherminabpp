@@ -33,6 +33,9 @@
  *  - Worker TIDAK PERNAH membuat pasien baru di AFYA. Booking yang pasiennya
  *    tidak ditemukan / ambigu -> status DITAHAN / TIDAK_DITEMUKAN, naik ke
  *    petugas. Ini gerbang anti rekam medis ganda.
+ *  - ATURAN KANAL (6 Des 2026): booking website HANYA jadwal Padma +
+ *    dokter spesialis. Booking lain -> status ARAHKAN_MOBILE_JKN tanpa
+ *    pencarian pasien & tanpa appointment (lihat konstanta BUKAN_SPESIALIS).
  * ============================================================================
  */
 'use strict';
@@ -71,6 +74,59 @@ const BULAN_EN_TO_NUM = {
   jan: '01', feb: '02', mar: '03', apr: '04', jun: '06', jul: '07', aug: '08',
   sep: '09', sept: '09', oct: '10', nov: '11', dec: '12',
 };
+
+/* ------------------------------------------------------------------ */
+/*  ATURAN KANAL BOOKING — perintah user 6 Des 2026 (ATURAN KERAS):    */
+/*  Pembokingan di website HANYA untuk jadwal PADMA (klinik berlabel   */
+/*  "Padma" di AFYA, mis. "Klinik Jantung dan Pembuluh Darah Padma")   */
+/*  dan HANYA untuk dokter SPESIALIS. Semua jadwal lain — Kamala,      */
+/*  spesialis tanpa label Padma, dokter umum — tetap DITAMPILKAN       */
+/*  sebagai informasi jadwal, tetapi kanalnya MOBILE_JKN: pasien       */
+/*  diarahkan booking lewat aplikasi Mobile JKN, TIDAK bisa dibooking  */
+/*  di website dan TIDAK dibuatkan appointment oleh worker.            */
+/* ------------------------------------------------------------------ */
+// Daftar spesialisasi yang dianggap BUKAN dokter spesialis (huruf kecil;
+// dicocokkan PERSIS dengan kolom Specialties AFYA setelah dinormalisasi
+// huruf kecil + trim). User bisa menyesuaikan daftar ini — cukup ubah
+// baris-baris di konstanta ini (dan cerminnya di backend & web).
+const BUKAN_SPESIALIS = [
+  'dokter umum',
+  'umum',
+  'kedokteran umum',
+  'general practitioner',
+  'dokter gigi umum',
+];
+// Nama klinik yang mengandung salah satu kata ini juga dianggap BUKAN
+// layanan dokter spesialis (instalasi gawat darurat, MCU, klinik umum).
+const KLINIK_BUKAN_SPESIALIS = ['igd', 'mcu', 'klinik umum'];
+
+function isKlinikPadma(clinic) {
+  return /padma/i.test(String(clinic || ''));
+}
+function isSpesialis(specialization, clinic) {
+  const spec = String(specialization || '').trim().toLowerCase();
+  const klinik = String(clinic || '').toLowerCase();
+  if (!spec) return false;
+  if (BUKAN_SPESIALIS.includes(spec)) return false;
+  if (KLINIK_BUKAN_SPESIALIS.some(k => klinik.includes(k))) return false;
+  return true;
+}
+/**
+ * Kanal satu baris jadwal web. PADMA (boleh booking di website) HANYA
+ * bila: klinik berlabel Padma DAN dokter spesialis DAN payer "Non BPJS"
+ * (jalur Padma adalah jalur Non BPJS). Selain itu MOBILE_JKN.
+ */
+function kanalBaris(clinic, specialization, payer) {
+  const eligible = isKlinikPadma(clinic) && isSpesialis(specialization, clinic) &&
+    String(payer || '').trim().toLowerCase() === 'non bpjs';
+  return eligible
+    ? { kanal: 'PADMA', bookingEligible: true }
+    : { kanal: 'MOBILE_JKN', bookingEligible: false };
+}
+/** Kelayakan booking dari sisi klinik + spesialisasi saja (untuk antrean booking). */
+function bookingEligibleFor(clinic, specialization) {
+  return isKlinikPadma(clinic) && isSpesialis(specialization, clinic);
+}
 
 function log(branch, msg) {
   const ts = new Date().toISOString().replace('T', ' ').slice(0, 19);
@@ -499,10 +555,21 @@ function transformDoctors(regularRows) {
       durationPerSlot: String(r['Duration per Slot'] || '').trim(),
     };
     if (!base.name || !base.day || !base.schedule) continue;
-    doctors.push(Object.assign({}, base, { payer: 'Non BPJS' }));
+    // Setiap baris web membawa kanal + bookingEligible (aturan 6 Des 2026):
+    // PADMA hanya untuk klinik Padma + spesialis + payer Non BPJS.
+    const kNonBpjs = kanalBaris(base.clinic, base.specialization, 'Non BPJS');
+    doctors.push(Object.assign({}, base, {
+      payer: 'Non BPJS', kanal: kNonBpjs.kanal, bookingEligible: kNonBpjs.bookingEligible,
+    }));
     // Baris BPJS hanya bila jadwal memang terintegrasi BPJS & ada kuota BPJS.
+    // Baris BPJS TIDAK PERNAH bisa dibooking di website — kanalBaris()
+    // selalu menghasilkan MOBILE_JKN untuk payer BPJS (info jadwal saja,
+    // bookingnya lewat Mobile JKN), termasuk untuk klinik Padma.
     if (!toBool(r['Not BPJS']) && base.maxSlotBpjs > 0) {
-      doctors.push(Object.assign({}, base, { payer: 'BPJS' }));
+      const kBpjs = kanalBaris(base.clinic, base.specialization, 'BPJS');
+      doctors.push(Object.assign({}, base, {
+        payer: 'BPJS', kanal: kBpjs.kanal, bookingEligible: kBpjs.bookingEligible,
+      }));
     }
   }
   return doctors;
@@ -879,8 +946,56 @@ async function createAppointment(page, branch, booking, mrNo) {
   return true;
 }
 
+/** Snapshot jadwal reguler terakhir (dari mode jadwal) untuk gerbang kanal. */
+function loadLatestRegular(branch) {
+  try {
+    const snap = JSON.parse(fs.readFileSync(path.join(branchDir(branch.code), 'latest.json'), 'utf8'));
+    return Array.isArray(snap.regular) ? snap.regular : [];
+  } catch (_) { return []; }
+}
+
+/**
+ * GERBANG KANAL BOOKING (aturan keras user 6 Des 2026).
+ * Booking hanya eligible bila kliniknya berlabel Padma DAN dokternya
+ * spesialis. Bila booking tidak membawa nama klinik, klinik dicari dari
+ * snapshot jadwal terakhir berdasarkan nama dokter (baris Padma didahulukan
+ * karena hanya jadwal Padma yang bisa dipilih pasien untuk booking web).
+ * Mengembalikan {eligible, clinic, spesialisasi, alasan}.
+ */
+function cekKelayakanBooking(booking, regularRows) {
+  let clinic = String(booking.clinic || '').trim();
+  let spec = String(booking.spesialisasi || booking.specialization || '').trim();
+  if (!clinic && Array.isArray(regularRows) && regularRows.length) {
+    const rows = regularRows.filter(r => normName(r['Doctor Name']) === normName(booking.dokter));
+    const padma = rows.find(r => isKlinikPadma(r['Clinic']));
+    const pick = padma || rows[0];
+    if (pick) {
+      clinic = String(pick['Clinic'] || '');
+      if (!spec) spec = String(pick['Specialties'] || '');
+    }
+  }
+  if (bookingEligibleFor(clinic, spec)) {
+    return { eligible: true, clinic, spesialisasi: spec, alasan: '' };
+  }
+  const alasan = !isKlinikPadma(clinic)
+    ? `klinik "${clinic || '(tidak diketahui)'}" bukan jadwal Padma`
+    : `spesialisasi "${spec || '(tidak diketahui)'}" bukan dokter spesialis`;
+  return { eligible: false, clinic, spesialisasi: spec, alasan };
+}
+
 async function processBooking(page, branch, booking) {
   const id = booking.id;
+  // GERBANG KANAL — diperiksa SEBELUM verifikasi pasien & SEBELUM DRY_RUN:
+  // booking non-Padma / non-spesialis langsung ARAHKAN_MOBILE_JKN, pasien
+  // TIDAK dicari dan appointment TIDAK dibuat.
+  const layak = cekKelayakanBooking(booking, loadLatestRegular(branch));
+  if (!layak.eligible) {
+    log(branch.code, `Booking ${id} -> ARAHKAN_MOBILE_JKN (${layak.alasan}). Pasien tidak dicari, appointment tidak dibuat.`);
+    return {
+      status: 'ARAHKAN_MOBILE_JKN',
+      note: `Bukan jadwal Padma dokter spesialis (${layak.alasan}). Pasien diarahkan booking melalui aplikasi Mobile JKN.`,
+    };
+  }
   if (DRY_RUN) {
     log(branch.code, `[DRY_RUN] Simulasi booking ${id}: cari NIK pasien -> verifikasi -> cek dobel -> buat appointment (dokter: ${booking.dokter}, tanggal: ${booking.tanggalRencana}). TIDAK ada klik simpan.`);
     return { status: 'DITAHAN', note: 'DRY_RUN: simulasi saja, belum diproses ke AFYA.' };
@@ -928,7 +1043,7 @@ async function runModeBooking(page, branch, versionChanged) {
   const res = await postBackend(branch, { action: 'adminBookingQueue', branch: branch.code });
   const queue = (res.data && res.data.queue) || res.queue || [];
   log(branch.code, `Antrean booking BARU dari backend: ${queue.length}. Diproses maks ${MAX_PER_RUN}, DRY_RUN=${DRY_RUN ? '1 (simulasi)' : '0 (LIVE)'}.`);
-  const summary = { processed: 0, TERVERIFIKASI: 0, TERBOOKING: 0, TIDAK_DITEMUKAN: 0, DITAHAN: 0, ERROR: 0 };
+  const summary = { processed: 0, TERVERIFIKASI: 0, TERBOOKING: 0, TIDAK_DITEMUKAN: 0, DITAHAN: 0, ARAHKAN_MOBILE_JKN: 0, ERROR: 0 };
   for (const booking of queue.slice(0, MAX_PER_RUN)) {
     try {
       const hasil = await processBooking(page, branch, booking);
@@ -1010,7 +1125,7 @@ async function main() {
           log(branch.code, `RINGKASAN jadwal: ${r.doctors} baris dokter, ${r.statuses} status, ${r.changes} perubahan permanen.`);
         } else {
           const s = await runModeBooking(page, branch, versionChanged);
-          log(branch.code, `RINGKASAN booking: diproses ${s.processed || 0} — TERBOOKING ${s.TERBOOKING || 0}, TIDAK_DITEMUKAN ${s.TIDAK_DITEMUKAN || 0}, DITAHAN ${s.DITAHAN || 0}, ERROR ${s.ERROR || 0}.`);
+          log(branch.code, `RINGKASAN booking: diproses ${s.processed || 0} — TERBOOKING ${s.TERBOOKING || 0}, TIDAK_DITEMUKAN ${s.TIDAK_DITEMUKAN || 0}, DITAHAN ${s.DITAHAN || 0}, ARAHKAN_MOBILE_JKN ${s.ARAHKAN_MOBILE_JKN || 0}, ERROR ${s.ERROR || 0}.`);
         }
       } catch (e) {
         log(branch.code, `ERROR run cabang: ${e.message}`);
@@ -1028,4 +1143,4 @@ if (require.main === module) {
   main().catch(e => { console.error('FATAL:', e.message); process.exit(1); });
 }
 
-module.exports = { transformDoctors, buildStatuses, diffRegular, normalizeDateCell, timeToWeb, nameSimilar, pickRowDate, pickRowEndDate, parseXlsx };
+module.exports = { transformDoctors, buildStatuses, diffRegular, normalizeDateCell, timeToWeb, nameSimilar, pickRowDate, pickRowEndDate, parseXlsx, isKlinikPadma, isSpesialis, kanalBaris, bookingEligibleFor, cekKelayakanBooking, processBooking, BUKAN_SPESIALIS, KLINIK_BUKAN_SPESIALIS };
