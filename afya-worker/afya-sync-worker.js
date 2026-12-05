@@ -7,8 +7,14 @@
  *  Task Scheduler. Token AI tidak terpakai sama sekali oleh worker ini.
  *
  *  Mode:
- *    node afya-sync-worker.js --mode=jadwal    (BACA saja dari AFYA)
- *    node afya-sync-worker.js --mode=booking   (proses antrean booking)
+ *    node afya-sync-worker.js --mode=jadwal     (BACA saja dari AFYA)
+ *    node afya-sync-worker.js --mode=verifikasi (cari data pasien yang
+ *         diminta pasien sendiri lewat form "Cek Data Saya" di website;
+ *         BACA saja — hasilnya dikembalikan ke backend dalam bentuk
+ *         TERMASK, pasien wajib mengonfirmasi sebelum booking dieksekusi)
+ *    node afya-sync-worker.js --mode=booking    (proses antrean booking)
+ *    node afya-sync-worker.js --mode=semua      (jadwal -> verifikasi ->
+ *         booking; verifikasi SELALU sebelum booking)
  *    node afya-sync-worker.js --mode=jadwal --branch=BPP   (satu cabang)
  *
  *  Environment variable:
@@ -334,6 +340,195 @@ function nameSimilar(a, b) {
   const ta = new Set(na.split(' ')), tb = new Set(nb.split(' '));
   let sama = 0; ta.forEach(t => { if (tb.has(t)) sama++; });
   return sama >= Math.min(ta.size, tb.size) && sama >= 2; // semua token nama pendek ada di nama panjang
+}
+
+/* ------------------------------------------------------------------ */
+/*  VERIFIKASI DATA OLEH PASIEN SENDIRI (perintah user 6 Des 2026)     */
+/*  Pasien mencari datanya SEBELUM appointment memakai No. RM (MRN),   */
+/*  NIK, Nama, Tanggal Lahir, No. HP — atau KOMBINASI-nya. Pasien      */
+/*  wajib MENGONFIRMASI data TERMASK yang ditemukan ("Ya, ini data     */
+/*  saya") sebelum booking-nya boleh dieksekusi ke AFYA.               */
+/* ------------------------------------------------------------------ */
+
+/** Normalisasi nomor HP Indonesia -> format '62...' untuk perbandingan. */
+function normHp(v) {
+  let s = String(v || '').replace(/\D/g, '');
+  if (!s) return '';
+  if (s.startsWith('0')) s = '62' + s.slice(1);
+  else if (s.startsWith('8')) s = '62' + s;
+  return s;
+}
+/** Dua nomor HP dianggap sama bila salah satunya adalah akhiran yang lain (min. 9 digit). */
+function hpSama(a, b) {
+  const na = normHp(a), nb = normHp(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const pendek = na.length <= nb.length ? na : nb;
+  const panjang = na.length <= nb.length ? nb : na;
+  return pendek.length >= 9 && panjang.endsWith(pendek);
+}
+
+/**
+ * Validasi kombinasi kunci pencarian pasien (CERMIN dari
+ * afyaValidasiKunciVerifikasi_ di backend & AFYA_VERIF.validasiKunci()
+ * di web — ubah di ketiga tempat bersamaan).
+ * Aturan: minimal DUA kunci valid; bila ada NIK/No. RM wajib >= 1 kunci
+ * pendamping (nama/tglLahir/noHp); tanpa NIK/No. RM wajib bertiga
+ * (nama + tglLahir + noHp). Satu kunci saja selalu ditolak.
+ * Mengembalikan {ok, kunci:{nik,noRm,nama,tglLahir,noHp}, error}.
+ */
+function validasiKunciVerifikasi(data) {
+  const d = data || {};
+  const nik = String(d.nik || '').replace(/\D/g, '');
+  const noRm = String(d.noRm || d.noRM || d.medicalRecordNo || '').trim();
+  const nama = String(d.nama || d.namaPasien || '').trim();
+  const tgl = normalizeDateCell(d.tglLahir || '');
+  const noHp = String(d.noHp || '').replace(/[\s-]/g, '');
+  const kunci = {
+    nik: /^\d{16}$/.test(nik) ? nik : '',
+    noRm: noRm.length >= 3 ? noRm : '',
+    nama: nama.replace(/[^a-zA-Z\s.'-]/g, '').trim().length >= 3 ? nama : '',
+    tglLahir: tgl && tgl <= toYMD(new Date()) ? tgl : '',
+    noHp: /^(\+?62|0)8\d{7,13}$/.test(noHp) ? noHp : '',
+  };
+  const jumlah = Object.values(kunci).filter(Boolean).length;
+  const punyaUtama = !!(kunci.nik || kunci.noRm);
+  const pendamping = ['nama', 'tglLahir', 'noHp'].filter(k => !!kunci[k]).length;
+  if (jumlah < 2) return { ok: false, kunci, error: 'Minimal DUA kunci wajib terisi valid (satu kunci saja ditolak).' };
+  if (punyaUtama && pendamping < 1) return { ok: false, kunci, error: 'NIK / No. RM wajib disertai kunci pendamping (nama / tanggal lahir / no. HP).' };
+  if (!punyaUtama && !(kunci.nama && kunci.tglLahir && kunci.noHp)) {
+    return { ok: false, kunci, error: 'Tanpa NIK / No. RM, wajib memakai Nama + Tanggal Lahir + No. HP sekaligus.' };
+  }
+  return { ok: true, kunci, error: '' };
+}
+
+/**
+ * Pilih kategori pencarian Registration AFYA terkuat dari kunci yang ada.
+ * Kategori persis AFYA: "NIK" | "Medical Record No." | "Phone Number" |
+ * "Date Of Birth" | "Patient Name". Urutan kekuatan: NIK > No. RM >
+ * No. HP > Tanggal Lahir > Nama.
+ */
+function pilihKategoriPencarian(kunci) {
+  if (kunci.nik) return { kategori: 'NIK', nilai: kunci.nik };
+  if (kunci.noRm) return { kategori: 'Medical Record No.', nilai: kunci.noRm };
+  if (kunci.noHp) return { kategori: 'Phone Number', nilai: kunci.noHp };
+  if (kunci.tglLahir) return { kategori: 'Date Of Birth', nilai: kunci.tglLahir };
+  if (kunci.nama) return { kategori: 'Patient Name', nilai: kunci.nama };
+  return { kategori: '', nilai: '' };
+}
+
+/** true bila satu baris kandidat cocok pada kunci tsb (kunci kosong = tidak diuji). */
+function cocokSatuKunci(jenis, nilaiKunci, baris) {
+  if (!nilaiKunci) return true;
+  switch (jenis) {
+    case 'nik': return String(baris.nik || '').replace(/\D/g, '') === nilaiKunci;
+    case 'noRm': return String(baris.medicalRecordNo || '').trim().toUpperCase() === String(nilaiKunci).trim().toUpperCase();
+    case 'nama': return nameSimilar(baris.patientName, nilaiKunci);
+    case 'tglLahir': return !!baris.tglLahir && normalizeDateCell(baris.tglLahir) === nilaiKunci;
+    case 'noHp': return hpSama(baris.noHp, nilaiKunci);
+    default: return false;
+  }
+}
+
+/**
+ * Nilai hasil pencarian multi-kunci terhadap daftar kandidat dari grid
+ * Registration. Kandidat = {medicalRecordNo, patientName, nik, tglLahir, noHp}
+ * (kolom yang tidak terbaca dari grid boleh kosong — kunci tsb lalu hanya
+ * diuji bila nilainya tersedia di baris).
+ *  - tepat 1 baris cocok pada SEMUA kunci yang teruji -> DITEMUKAN
+ *  - ada kandidat, tetapi kunci pendamping tidak ada yang lolos -> TIDAK_COCOK
+ *  - tidak ada kandidat sama sekali -> TIDAK_DITEMUKAN
+ *  - lebih dari 1 lolos -> TIDAK_COCOK (ambigu)
+ * Kunci yang nilainya tidak tersedia di SEMUA baris kandidat (mis. grid
+ * tidak menampilkan tanggal lahir) tidak bisa dipakai menyaring; kunci
+ * utama (yang dipakai sebagai kategori pencarian) selalu dianggap teruji
+ * karena grid AFYA sudah menyaringnya.
+ */
+function nilaiVerifikasi(kunci, kandidat, kategoriUtama) {
+  const rows = Array.isArray(kandidat) ? kandidat : [];
+  if (!rows.length) return { status: 'TIDAK_DITEMUKAN', pasien: null };
+  const jenisUtama = { 'NIK': 'nik', 'Medical Record No.': 'noRm', 'Phone Number': 'noHp', 'Date Of Birth': 'tglLahir', 'Patient Name': 'nama' }[kategoriUtama] || '';
+  const lolos = rows.filter(baris => {
+    for (const jenis of ['nik', 'noRm', 'nama', 'tglLahir', 'noHp']) {
+      if (!kunci[jenis]) continue;
+      const tersedia = jenis === jenisUtama || (baris[jenis === 'noRm' ? 'medicalRecordNo' : jenis] !== undefined && String(baris[jenis === 'noRm' ? 'medicalRecordNo' : jenis] || '') !== '');
+      if (!tersedia) continue;
+      if (!cocokSatuKunci(jenis, kunci[jenis], baris)) return false;
+    }
+    return true;
+  });
+  if (lolos.length === 1) return { status: 'DITEMUKAN', pasien: lolos[0] };
+  if (lolos.length > 1) return { status: 'TIDAK_COCOK', pasien: null };
+  return { status: 'TIDAK_COCOK', pasien: null };
+}
+
+/* ---------- Masking data pasien (untuk ditampilkan kembali ke pasien) ----------
+ * ATURAN KERAS: NIK dan No. HP TIDAK PERNAH masuk hasil masked dalam
+ * bentuk apa pun. Nama: kata pertama utuh + sisa nama ter-mask.
+ * No. RM: hanya 3 karakter terakhir. Tanggal lahir: hanya tahunnya. */
+function maskNama(nama) {
+  const s = String(nama || '').trim().replace(/\s+/g, ' ');
+  if (!s) return '';
+  const sp = s.indexOf(' ');
+  if (sp < 0) return s.slice(0, 2) + '***';
+  const sisa = s.slice(sp + 1);
+  return s.slice(0, sp) + ' ' + sisa.charAt(0) + '*'.repeat(Math.max(3, sisa.length - 1));
+}
+function maskNoRm(noRm) {
+  const s = String(noRm || '').trim();
+  if (!s) return '';
+  if (s.length <= 3) return '***';
+  return '******' + s.slice(-3);
+}
+function maskTglLahir(ymd) {
+  const t = normalizeDateCell(ymd);
+  return t ? 'tahun ' + t.slice(0, 4) : '';
+}
+/** Susun hasil masked dari satu baris pasien. TIDAK memuat nik / noHp. */
+function buatHasilMasked(pasien) {
+  if (!pasien) return {};
+  return {
+    namaMasked: maskNama(pasien.patientName),
+    noRmMasked: maskNoRm(pasien.medicalRecordNo),
+    tglLahirMasked: maskTglLahir(pasien.tglLahir),
+  };
+}
+
+/**
+ * GERBANG VERIFIKASI BOOKING (perintah user 6 Des 2026).
+ * Booking hanya boleh dieksekusi ke AFYA bila verifikasi terkait
+ * berstatus KONFIRMASI dan identitasnya sama dengan booking:
+ *  - bila verifikasi membawa NIK -> wajib sama persis dengan NIK booking;
+ *  - bila verifikasi membawa No. RM -> diterima sebagai identitas
+ *    terverifikasi (No. RM itu hasil pencarian worker sendiri di AFYA),
+ *    dan nama verifikasi harus mirip nama booking;
+ *  - tanpa keduanya -> ditahan.
+ * Mengembalikan {lolos:boolean, alasan:string}. Booking yang ditahan
+ * BUKAN error — statusnya DITAHAN_VERIFIKASI, menunggu pasien
+ * mengonfirmasi datanya di website.
+ */
+function gerbangVerifikasiBooking(booking) {
+  const status = String((booking && booking.statusVerifikasi) || '').toUpperCase();
+  if (!booking || !booking.verifikasiId) {
+    return { lolos: false, alasan: 'booking tidak membawa verifikasiId — pasien belum mengecek datanya di website' };
+  }
+  if (status !== 'KONFIRMASI') {
+    return { lolos: false, alasan: `verifikasi ${booking.verifikasiId} berstatus "${status || '(tidak ditemukan)'}" — belum dikonfirmasi pasien` };
+  }
+  const nikVerif = String(booking.verifikasiNik || '').replace(/\D/g, '');
+  const nikBooking = String(booking.nik || '').replace(/\D/g, '');
+  if (nikVerif) {
+    return nikVerif === nikBooking
+      ? { lolos: true, alasan: '' }
+      : { lolos: false, alasan: 'NIK hasil verifikasi berbeda dengan NIK booking' };
+  }
+  if (booking.verifikasiNoRm) {
+    if (booking.verifikasiNama && !nameSimilar(booking.verifikasiNama, booking.namaPasien)) {
+      return { lolos: false, alasan: 'nama hasil verifikasi berbeda dengan nama booking' };
+    }
+    return { lolos: true, alasan: '' };
+  }
+  return { lolos: false, alasan: 'verifikasi terkonfirmasi tidak membawa NIK / No. RM yang bisa dicocokkan' };
 }
 
 /* ------------------------------------------------------------------ */
@@ -846,6 +1041,60 @@ async function runModeJadwal(page, branch, afyaVersion) {
 }
 
 /* ------------------------------------------------------------------ */
+/*  MODE VERIFIKASI — cari data pasien yang diminta pasien sendiri     */
+/*  lewat form "Cek Data Saya" di website. Mode ini BACA SAJA: hasil   */
+/*  dikembalikan ke backend dalam bentuk TERMASK (buatHasilMasked)     */
+/*  dan pasien wajib mengonfirmasi sebelum booking dieksekusi.         */
+/*  Worker TIDAK PERNAH mengirim NIK / No. HP utuh sebagai hasil.      */
+/* ------------------------------------------------------------------ */
+
+async function processVerifikasi(page, branch, item) {
+  const valid = validasiKunciVerifikasi(item);
+  if (!valid.ok) {
+    // Backend seharusnya sudah menolak kombinasi lemah; ini pengaman ganda.
+    log(branch.code, `Verifikasi ${item.id} -> TIDAK_COCOK (kunci tidak memenuhi aturan: ${valid.error}).`);
+    return { status: 'TIDAK_COCOK', hasilMasked: {}, note: 'Kombinasi kunci tidak memenuhi aturan minimal dua kunci.' };
+  }
+  const hasil = await searchPatientMultiKunci(page, branch, valid.kunci);
+  if (hasil.status === 'DITEMUKAN' && hasil.pasien) {
+    const masked = buatHasilMasked(hasil.pasien);
+    log(branch.code, `Verifikasi ${item.id} -> DITEMUKAN (kategori ${hasil.kategori}, kandidat ${hasil.jumlahKandidat}). Hasil ter-mask diserahkan ke backend; menunggu konfirmasi pasien.`);
+    return { status: 'DITEMUKAN', hasilMasked: masked, note: '' };
+  }
+  log(branch.code, `Verifikasi ${item.id} -> ${hasil.status} (kategori ${hasil.kategori}, kandidat ${hasil.jumlahKandidat}).`);
+  return {
+    status: hasil.status, hasilMasked: {},
+    note: hasil.status === 'TIDAK_DITEMUKAN'
+      ? 'Tidak ada data pasien yang cocok dengan kunci pencarian.'
+      : 'Data yang ditemukan tidak cocok pada semua kunci / lebih dari satu kandidat.',
+  };
+}
+
+async function runModeVerifikasi(page, branch) {
+  const res = await postBackend(branch, { action: 'adminVerifikasiQueue', branch: branch.code });
+  const queue = (res.data && res.data.queue) || res.queue || [];
+  log(branch.code, `Antrean verifikasi PENDING dari backend: ${queue.length}. Diproses maks ${MAX_PER_RUN}.`);
+  const summary = { processed: 0, DITEMUKAN: 0, TIDAK_DITEMUKAN: 0, TIDAK_COCOK: 0, ERROR: 0 };
+  for (const item of queue.slice(0, MAX_PER_RUN)) {
+    try {
+      const hasil = await processVerifikasi(page, branch, item);
+      await postBackend(branch, {
+        action: 'verifikasiResult', branch: branch.code, id: item.id,
+        status: hasil.status, hasilMasked: hasil.hasilMasked || {}, note: hasil.note || '',
+      });
+      summary.processed++;
+      if (summary[hasil.status] !== undefined) summary[hasil.status]++;
+    } catch (e) {
+      summary.processed++; summary.ERROR++;
+      log(branch.code, `Verifikasi ${item.id} ERROR: ${e.message} (dibiarkan PENDING untuk run berikutnya).`);
+    }
+    if (DELAY_MS > 0) await sleep(DELAY_MS);
+  }
+  await trackEvent(branch, 'verifikasi_run', summary, { label: 'mode=verifikasi', value: summary.processed });
+  return summary;
+}
+
+/* ------------------------------------------------------------------ */
 /*  MODE BOOKING                                                       */
 /*  Urutan per booking:                                                */
 /*    1. Cari pasien di Registration AFYA (kategori NIK).              */
@@ -857,50 +1106,114 @@ async function runModeJadwal(page, branch, afyaVersion) {
 /* ------------------------------------------------------------------ */
 
 /**
- * Cari pasien berdasarkan NIK di halaman Registration.
- * Mengembalikan array baris hasil {medicalRecordNo, patientName, nik}.
- * SESUAIKAN BILA AFYA BERUBAH: kategori pencarian adalah dropdown dengan
- * pilihan persis: Medical Record No. | Patient Name | Date Of Birth | NIK |
- * Phone Number, dan kotak pencarian menerima minimal 3 karakter.
+ * Ekstrak kandidat pasien dari grid hasil pencarian Registration.
+ * Dipakai bersama oleh pencarian booking (NIK) dan mode verifikasi
+ * (multi-kunci). Kolom grid yang terverifikasi: sel pertama = No. RM,
+ * sel kedua = nama pasien. Kolom lain (NIK 16 digit, No. HP, tanggal
+ * lahir) dikenali dari POLA nilainya di sel mana pun pada baris — jadi
+ * fungsi ini tetap bekerja walau urutan kolom grid berubah.
+ * Fungsi murni (tanpa DOM) agar bisa diuji unit.
  */
-async function searchPatientByNik(page, branch, nik) {
+function ekstrakKandidatDariSel(rowsSel) {
+  const out = [];
+  for (const cells of rowsSel || []) {
+    if (!Array.isArray(cells) || cells.length < 2) continue;
+    const kandidat = {
+      medicalRecordNo: String(cells[0] || '').trim(),
+      patientName: String(cells[1] || '').trim(),
+      nik: '', tglLahir: '', noHp: '', raw: cells,
+    };
+    for (const c of cells) {
+      const s = String(c || '').trim();
+      if (!kandidat.nik && /^\d{16}$/.test(s.replace(/\D/g, '')) && s.replace(/\D/g, '').length === 16) {
+        kandidat.nik = s.replace(/\D/g, '');
+      }
+      const ymd = normalizeDateCell(s);
+      if (!kandidat.tglLahir && ymd && /\d{1,4}[\/\-. ]\d{1,2}[\/\-. ]\d{2,4}|\d{1,2}\s+[A-Za-z]+\s+\d{4}/.test(s)) {
+        kandidat.tglLahir = ymd;
+      }
+      if (!kandidat.noHp && /^(\+?62|0)8\d{7,13}$/.test(s.replace(/[\s-]/g, ''))) {
+        kandidat.noHp = s.replace(/[\s-]/g, '');
+      }
+    }
+    out.push(kandidat);
+  }
+  return out;
+}
+
+/**
+ * Cari pasien di halaman Registration AFYA dengan SATU kategori.
+ * kategori persis salah satu dari: "Medical Record No." | "Patient Name"
+ * | "Date Of Birth" | "NIK" | "Phone Number" (terverifikasi 5 Des 2026).
+ * Mengembalikan array kandidat {medicalRecordNo, patientName, nik,
+ * tglLahir, noHp, raw}. Untuk kategori Date Of Birth, nilai dikirim
+ * dalam format dd/mm/yyyy seperti tampilan AFYA.
+ * SESUAIKAN BILA AFYA BERUBAH: kategori adalah dropdown <select> dan
+ * kotak pencarian menerima minimal 3 karakter.
+ */
+async function searchPatientRegistration(page, branch, kategori, nilai) {
   await page.goto(branch.afyaBase + '/HealthProvider/Administration/Registration.aspx',
     { waitUntil: 'domcontentloaded', timeout: 60000 });
   await waitGridReady(page);
 
-  // Pilih kategori "NIK" pada dropdown kategori pencarian.
+  // Pilih kategori pada dropdown kategori pencarian.
   const selects = page.locator('select');
   const nSel = await selects.count();
   let picked = false;
   for (let i = 0; i < nSel && !picked; i++) {
     const opts = await selects.nth(i).locator('option').allTextContents().catch(() => []);
-    if (opts.some(o => /NIK/i.test(o))) {
-      const val = await selects.nth(i).locator('option', { hasText: 'NIK' }).first()
+    if (opts.some(o => o.trim() === kategori)) {
+      const val = await selects.nth(i).locator('option', { hasText: kategori }).first()
         .getAttribute('value').catch(() => null);
       if (val !== null) { await selects.nth(i).selectOption(val); picked = true; }
     }
   }
-  if (!picked) throw new Error('Dropdown kategori pencarian NIK tidak ditemukan di Registration (AFYA berubah?).');
+  if (!picked) throw new Error(`Dropdown kategori pencarian "${kategori}" tidak ditemukan di Registration (AFYA berubah?).`);
 
-  // Isi kotak pencarian dengan NIK lalu klik tombol Search.
+  // Nilai tanggal lahir dikirim sebagai dd/mm/yyyy (format layar AFYA).
+  let nilaiKirim = String(nilai);
+  if (kategori === 'Date Of Birth') {
+    const ymd = normalizeDateCell(nilai);
+    if (ymd) nilaiKirim = fmtDMY(ymd);
+  }
   const searchBox = page.locator('input[type="text"]:visible').first();
-  await searchBox.fill(String(nik));
+  await searchBox.fill(nilaiKirim);
   await page.locator('text="Search"').first().click({ timeout: 20000 });
   await waitGridReady(page);
 
-  // Baca baris hasil dari tabel hasil pencarian: ambil baris yang memuat NIK tsb.
-  const rows = await page.evaluate((nikCari) => {
+  // Baca SEMUA baris grid hasil (penyaringan kecocokan dilakukan worker).
+  const rowsSel = await page.evaluate(() => {
     const out = [];
     document.querySelectorAll('table tr').forEach(tr => {
       const cells = Array.from(tr.querySelectorAll('td')).map(td => (td.textContent || '').trim());
-      const joined = cells.join('|');
-      if (cells.length >= 2 && joined.includes(nikCari)) {
-        out.push({ medicalRecordNo: cells[0] || '', patientName: cells[1] || '', raw: cells });
-      }
+      if (cells.length >= 2 && cells[0] && cells[1]) out.push(cells);
     });
     return out;
-  }, String(nik));
-  return rows;
+  });
+  return ekstrakKandidatDariSel(rowsSel);
+}
+
+/**
+ * Cari pasien berdasarkan NIK di halaman Registration (dipakai mode
+ * booking). Mengembalikan array baris hasil {medicalRecordNo,
+ * patientName, nik, ...} yang memuat NIK tsb.
+ */
+async function searchPatientByNik(page, branch, nik) {
+  const rows = await searchPatientRegistration(page, branch, 'NIK', String(nik));
+  return rows.filter(r => !r.nik || r.nik === String(nik).replace(/\D/g, ''));
+}
+
+/**
+ * Pencarian MULTI-KUNCI untuk mode verifikasi: cari dengan kategori
+ * terkuat, lalu nilai kecocokan SEMUA kunci dengan nilaiVerifikasi().
+ * Mengembalikan {status, pasien, kategori, jumlahKandidat}.
+ */
+async function searchPatientMultiKunci(page, branch, kunci) {
+  const { kategori, nilai } = pilihKategoriPencarian(kunci);
+  if (!kategori) return { status: 'TIDAK_COCOK', pasien: null, kategori: '', jumlahKandidat: 0 };
+  const kandidat = await searchPatientRegistration(page, branch, kategori, nilai);
+  const hasil = nilaiVerifikasi(kunci, kandidat, kategori);
+  return { status: hasil.status, pasien: hasil.pasien, kategori, jumlahKandidat: kandidat.length };
 }
 
 /**
@@ -1071,6 +1384,21 @@ async function processBooking(page, branch, booking) {
       note: `Bukan jadwal Padma dokter spesialis (${layak.alasan}). Pasien diarahkan booking melalui aplikasi Mobile JKN.`,
     };
   }
+  // GERBANG VERIFIKASI PASIEN (perintah user 6 Des 2026) — diperiksa
+  // SETELAH gerbang kanal, SEBELUM eksekusi apa pun ke AFYA (termasuk
+  // simulasi DRY_RUN): booking hanya boleh dieksekusi bila pasien sudah
+  // mengecek datanya di website DAN mengonfirmasi "Ya, ini data saya"
+  // (verifikasi terkait berstatus KONFIRMASI dengan NIK / No. RM sama).
+  // Belum terkonfirmasi BUKAN error: status DITAHAN_VERIFIKASI, booking
+  // menunggu pasien — TIDAK dicari, TIDAK dibuatkan appointment.
+  const gerbang = gerbangVerifikasiBooking(booking);
+  if (!gerbang.lolos) {
+    log(branch.code, `Booking ${id} -> DITAHAN_VERIFIKASI (${gerbang.alasan}). Menunggu konfirmasi pasien.`);
+    return {
+      status: 'DITAHAN_VERIFIKASI',
+      note: `Menunggu pasien memverifikasi & mengonfirmasi datanya di website (${gerbang.alasan}).`,
+    };
+  }
   if (DRY_RUN) {
     log(branch.code, `[DRY_RUN] Simulasi booking ${id}: cari NIK pasien -> verifikasi -> cek dobel -> buat appointment (dokter: ${booking.dokter}, tanggal: ${booking.tanggalRencana}). TIDAK ada klik simpan.`);
     return { status: 'DITAHAN', note: 'DRY_RUN: simulasi saja, belum diproses ke AFYA.' };
@@ -1087,6 +1415,13 @@ async function processBooking(page, branch, booking) {
   const pasien = found[0];
   if (!nameSimilar(pasien.patientName, booking.namaPasien)) {
     return { status: 'DITAHAN', note: 'NIK cocok tetapi nama sangat berbeda dari isian booking — naik ke petugas.' };
+  }
+  // Silang dengan verifikasi pasien: bila verifikasi terkonfirmasi membawa
+  // No. RM, No. RM hasil pencarian NIK sekarang WAJIB sama. Beda = data
+  // berubah / tidak konsisten -> tahan ke petugas, jangan buat appointment.
+  if (booking.verifikasiNoRm && String(booking.verifikasiNoRm).trim().toUpperCase() !==
+      String(pasien.medicalRecordNo || '').trim().toUpperCase()) {
+    return { status: 'DITAHAN', note: 'No. RM hasil verifikasi pasien berbeda dengan hasil pencarian NIK saat eksekusi — naik ke petugas.' };
   }
   const mrNo = pasien.medicalRecordNo;
   log(branch.code, `Booking ${id}: TERVERIFIKASI (No RM ditemukan, nama cocok).`);
@@ -1118,7 +1453,7 @@ async function runModeBooking(page, branch, versionChanged) {
   const res = await postBackend(branch, { action: 'adminBookingQueue', branch: branch.code });
   const queue = (res.data && res.data.queue) || res.queue || [];
   log(branch.code, `Antrean booking BARU dari backend: ${queue.length}. Diproses maks ${MAX_PER_RUN}, DRY_RUN=${DRY_RUN ? '1 (simulasi)' : '0 (LIVE)'}.`);
-  const summary = { processed: 0, TERVERIFIKASI: 0, TERBOOKING: 0, TIDAK_DITEMUKAN: 0, DITAHAN: 0, ARAHKAN_MOBILE_JKN: 0, TIDAK_TERSEDIA: 0, ERROR: 0 };
+  const summary = { processed: 0, TERVERIFIKASI: 0, TERBOOKING: 0, TIDAK_DITEMUKAN: 0, DITAHAN: 0, ARAHKAN_MOBILE_JKN: 0, TIDAK_TERSEDIA: 0, DITAHAN_VERIFIKASI: 0, ERROR: 0 };
   for (const booking of queue.slice(0, MAX_PER_RUN)) {
     try {
       const hasil = await processBooking(page, branch, booking);
@@ -1155,8 +1490,8 @@ async function main() {
   const args = process.argv.slice(2);
   const modeArg = (args.find(a => a.startsWith('--mode=')) || '').split('=')[1];
   const branchArg = (args.find(a => a.startsWith('--branch=')) || '').split('=')[1];
-  if (!['jadwal', 'booking'].includes(modeArg)) {
-    console.error('Pemakaian: node afya-sync-worker.js --mode=jadwal|booking [--branch=KODE]');
+  if (!['jadwal', 'booking', 'verifikasi', 'semua'].includes(modeArg)) {
+    console.error('Pemakaian: node afya-sync-worker.js --mode=jadwal|verifikasi|booking|semua [--branch=KODE]');
     process.exit(2);
   }
   const branches = loadBranches().filter(b => !branchArg || b.code === branchArg);
@@ -1195,12 +1530,20 @@ async function main() {
         saveState(branch.code, state);
 
         // --- Jalankan mode ---
-        if (modeArg === 'jadwal') {
+        // Mode "semua": jadwal -> verifikasi -> booking. Verifikasi
+        // (BACA) tetap jalan walau versi AFYA berubah; hanya booking
+        // (TULIS) yang ditahan penjaga versi di runModeBooking.
+        if (modeArg === 'jadwal' || modeArg === 'semua') {
           const r = await runModeJadwal(page, branch, version);
           log(branch.code, `RINGKASAN jadwal: ${r.doctors} baris dokter, ${r.statuses} status, ${r.changes} perubahan permanen.`);
-        } else {
+        }
+        if (modeArg === 'verifikasi' || modeArg === 'semua') {
+          const v = await runModeVerifikasi(page, branch);
+          log(branch.code, `RINGKASAN verifikasi: diproses ${v.processed || 0} — DITEMUKAN ${v.DITEMUKAN || 0}, TIDAK_DITEMUKAN ${v.TIDAK_DITEMUKAN || 0}, TIDAK_COCOK ${v.TIDAK_COCOK || 0}, ERROR ${v.ERROR || 0}.`);
+        }
+        if (modeArg === 'booking' || modeArg === 'semua') {
           const s = await runModeBooking(page, branch, versionChanged);
-          log(branch.code, `RINGKASAN booking: diproses ${s.processed || 0} — TERBOOKING ${s.TERBOOKING || 0}, TIDAK_DITEMUKAN ${s.TIDAK_DITEMUKAN || 0}, DITAHAN ${s.DITAHAN || 0}, ARAHKAN_MOBILE_JKN ${s.ARAHKAN_MOBILE_JKN || 0}, TIDAK_TERSEDIA ${s.TIDAK_TERSEDIA || 0}, ERROR ${s.ERROR || 0}.`);
+          log(branch.code, `RINGKASAN booking: diproses ${s.processed || 0} — TERBOOKING ${s.TERBOOKING || 0}, TIDAK_DITEMUKAN ${s.TIDAK_DITEMUKAN || 0}, DITAHAN ${s.DITAHAN || 0}, ARAHKAN_MOBILE_JKN ${s.ARAHKAN_MOBILE_JKN || 0}, TIDAK_TERSEDIA ${s.TIDAK_TERSEDIA || 0}, DITAHAN_VERIFIKASI ${s.DITAHAN_VERIFIKASI || 0}, ERROR ${s.ERROR || 0}.`);
         }
       } catch (e) {
         log(branch.code, `ERROR run cabang: ${e.message}`);
@@ -1218,4 +1561,4 @@ if (require.main === module) {
   main().catch(e => { console.error('FATAL:', e.message); process.exit(1); });
 }
 
-module.exports = { transformDoctors, buildStatuses, diffRegular, normalizeDateCell, timeToWeb, nameSimilar, pickRowDate, pickRowEndDate, parseXlsx, isKlinikPadma, isSpesialis, kanalBaris, bookingEligibleFor, cekKelayakanBooking, processBooking, BUKAN_SPESIALIS, KLINIK_BUKAN_SPESIALIS, SEMBUNYIKAN_SPESIALISASI, isTersembunyi, hitungDisembunyikan };
+module.exports = { transformDoctors, buildStatuses, diffRegular, normalizeDateCell, timeToWeb, nameSimilar, pickRowDate, pickRowEndDate, parseXlsx, isKlinikPadma, isSpesialis, kanalBaris, bookingEligibleFor, cekKelayakanBooking, processBooking, BUKAN_SPESIALIS, KLINIK_BUKAN_SPESIALIS, SEMBUNYIKAN_SPESIALISASI, isTersembunyi, hitungDisembunyikan, validasiKunciVerifikasi, pilihKategoriPencarian, nilaiVerifikasi, cocokSatuKunci, normHp, hpSama, maskNama, maskNoRm, maskTglLahir, buatHasilMasked, gerbangVerifikasiBooking, ekstrakKandidatDariSel, processVerifikasi };
