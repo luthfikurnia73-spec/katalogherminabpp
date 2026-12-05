@@ -122,12 +122,28 @@
     });
   }, true);
 
-  /* ---------------- Aturan kanal booking (6 Des 2026) ----------------
+  /* ---------------- Aturan kanal & tampilan (FINAL, 6 Des 2026) ----------------
    * CERMIN dari aturan di worker (afya-sync-worker.js) & backend
-   * (Code-AfyaSync.gs). Bila daftar bukan-spesialis disesuaikan, ubah di
-   * ketiga tempat agar web, backend, dan worker tidak berbeda. */
-  var BUKAN_SPESIALIS_WEB = ['dokter umum', 'umum', 'kedokteran umum', 'general practitioner', 'dokter gigi umum'];
+   * (Code-AfyaSync.gs). Bila daftar disesuaikan, ubah di ketiga tempat
+   * agar web, backend, dan worker tidak berbeda.
+   * Tiga kelompok: PADMA (booking; termasuk Dokter Gigi Umum — karena itu
+   * "dokter gigi umum" SENGAJA tidak ada di BUKAN_SPESIALIS_WEB),
+   * MOBILE_JKN (tampil, booking diarahkan), TIDAK DITAMPILKAN (Dokter
+   * Umum & Fisioterapis — disaring di muatJadwalAfya sebagai pengaman
+   * ganda, walau worker sebenarnya sudah tidak mengirimkannya). */
+  var BUKAN_SPESIALIS_WEB = ['dokter umum', 'umum', 'kedokteran umum', 'general practitioner'];
   var KLINIK_BUKAN_SPESIALIS_WEB = ['igd', 'mcu', 'klinik umum'];
+  var SEMBUNYIKAN_SPESIALISASI_WEB = ['dokter umum', 'umum', 'kedokteran umum', 'general practitioner',
+    'fisioterapis', 'fisioterapi', 'physiotherapist', 'physiotherapy'];
+
+  /** true bila spesialisasi ini TIDAK ditampilkan di website (Dokter Umum / Fisioterapis). */
+  function tersembunyiSpec_(specialization) {
+    return SEMBUNYIKAN_SPESIALISASI_WEB.indexOf(String(specialization || '').trim().toLowerCase()) >= 0;
+  }
+  function tersembunyiDokter_(doctor) {
+    return !!doctor && tersembunyiSpec_(doctor.specialization);
+  }
+  window.tersembunyiDokter_ = tersembunyiDokter_;
 
   /**
    * Kanal satu jadwal dokter: 'PADMA' (boleh booking di website) hanya
@@ -192,8 +208,22 @@
       '&_ts=' + Date.now();
     return fetch(url, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
       if (j && j.success) {
-        window.AFYA_JADWAL = j.data;
-        document.dispatchEvent(new CustomEvent('afya-jadwal-ready', { detail: j.data }));
+        // PENGAMAN GANDA (aturan FINAL 6 Des 2026): saring baris Dokter
+        // Umum & Fisioterapis di sisi web juga — jadwal mereka tidak
+        // boleh dirender sama sekali, termasuk status jadwalnya.
+        var data = j.data || {};
+        var hiddenKey = {};
+        (data.doctors || []).forEach(function (d) {
+          if (tersembunyiDokter_(d)) hiddenKey[d.name + '|' + (d.clinic || '')] = true;
+        });
+        if (data.doctors) data.doctors = data.doctors.filter(function (d) { return !tersembunyiDokter_(d); });
+        if (data.statuses) {
+          data.statuses = data.statuses.filter(function (s) {
+            return !hiddenKey[s.doctorName + '|' + (s.clinic || '')];
+          });
+        }
+        window.AFYA_JADWAL = data;
+        document.dispatchEvent(new CustomEvent('afya-jadwal-ready', { detail: data }));
       }
       return window.AFYA_JADWAL;
     }).catch(function () { return null; });
@@ -280,7 +310,9 @@
 
   /**
    * kirimBookingAfya(formData) -> Promise<{tercatat:boolean, id?:string, error?:string, diarahkan?:string}>
-   * Alur: (0) GERBANG KANAL — hanya jadwal PADMA yang lanjut; kanal
+   * Alur: (0) GERBANG TAMPILAN — spesialisasi tersembunyi (Dokter Umum /
+   * Fisioterapis) ditolak tidakTersedia tanpa POST & tanpa WA;
+   * (0b) GERBANG KANAL — hanya jadwal PADMA yang lanjut; kanal
    * MOBILE_JKN langsung diarahkan (arahkanMobileJkn_) tanpa POST & tanpa WA.
    * Untuk PADMA: (1) catat statistik, (2) POST submitBookingAfya ke backend
    * (masuk AntreanBooking -> diproses worker ke AFYA), (3) APA PUN hasilnya,
@@ -291,6 +323,13 @@
    */
   function kirimBookingAfya(formData) {
     var f = formData || {};
+    // GERBANG TAMPILAN (aturan FINAL 6 Des 2026): spesialisasi tersembunyi
+    // (Dokter Umum / Fisioterapis) tidak tersedia di website — TIDAK ada
+    // POST booking & TIDAK ada WA.
+    if (tersembunyiSpec_(f.spesialisasi || '')) {
+      trackEvent('booking_tidak_tersedia', f.dokter || '', {});
+      return Promise.resolve({ tercatat: false, tidakTersedia: true, error: 'Jadwal dokter ini tidak tersedia di website.' });
+    }
     // GERBANG KANAL (aturan keras 6 Des 2026): hanya jadwal PADMA yang
     // diteruskan ke backend + WhatsApp. Kanal MOBILE_JKN -> pasien hanya
     // ditampilkan arahan Mobile JKN; TIDAK ada POST booking & TIDAK ada WA.
@@ -323,11 +362,16 @@
           trackEvent('booking_tercatat_afya', f.dokter || '', { id: j.data && j.data.id });
           return { tercatat: true, id: j.data && j.data.id };
         }
-        // Backend menegakkan gerbang kanal yang sama: jadwal non-Padma
-        // dibalas diarahkan=MOBILE_JKN -> tampilkan arahan, JANGAN buka WA.
+        // Backend menegakkan gerbang yang sama: jadwal non-Padma dibalas
+        // diarahkan=MOBILE_JKN -> tampilkan arahan, JANGAN buka WA.
         if (j && j.diarahkan === 'MOBILE_JKN') {
           arahkanMobileJkn_(f.dokter);
           return { tercatat: false, diarahkan: 'MOBILE_JKN', error: j.message || 'Jadwal ini dilayani melalui Mobile JKN' };
+        }
+        // Spesialisasi tersembunyi dibalas tidakTersedia -> JANGAN buka WA.
+        if (j && j.tidakTersedia) {
+          trackEvent('booking_tidak_tersedia', f.dokter || '', {});
+          return { tercatat: false, tidakTersedia: true, error: j.message || 'Jadwal dokter ini tidak tersedia di website.' };
         }
         return { tercatat: false, error: (j && j.error) || 'Backend menolak booking.' };
       }).catch(function (e) {
@@ -336,8 +380,9 @@
     }
     return janji.then(function (hasil) {
       // Alur lama TIDAK diubah untuk jadwal PADMA: pasien tetap lanjut ke
-      // WhatsApp petugas. Untuk yang diarahkan ke Mobile JKN, WA TIDAK dibuka.
-      if (f.waUrl && !hasil.diarahkan) {
+      // WhatsApp petugas. Untuk yang diarahkan ke Mobile JKN atau yang
+      // tidak tersedia, WA TIDAK dibuka.
+      if (f.waUrl && !hasil.diarahkan && !hasil.tidakTersedia) {
         trackEvent('booking_click_wa', f.dokter || '', { tercatat: hasil.tercatat });
         window.open(f.waUrl, '_blank');
       }
