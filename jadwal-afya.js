@@ -17,6 +17,33 @@
  *      WhatsApp petugas seperti alur lama. Jadi tidak ada booking hilang.
  *
  *  ------------------------------------------------------------------------
+ *  ATURAN KANAL BOOKING (perintah user 6 Des 2026 — ATURAN KERAS):
+ *  Booking di website HANYA untuk jadwal PADMA (klinik berlabel "Padma")
+ *  dan dokter SPESIALIS. Jadwal lain (Kamala / tanpa label Padma / dokter
+ *  umum) kanalnya MOBILE_JKN: tetap tampil sebagai info jadwal, tetapi
+ *  bookingnya diarahkan ke aplikasi Mobile JKN.
+ *
+ *  CARA MEMASANG PENGECEKAN KANAL PADA TOMBOL BOOKING KARTU DOKTER:
+ *  Saat merender kartu dokter, tentukan kanal dari objek dokter hasil
+ *  getJadwalAfya (membawa clinic, specialization, payer):
+ *
+ *      var kanal = kanalDokter_(doctor);        // 'PADMA' | 'MOBILE_JKN'
+ *      if (kanal === 'PADMA') {
+ *        tombol.disabled = false;
+ *        tombol.textContent = 'Booking';
+ *        // klik -> kirimBookingAfya({..., clinic: doctor.clinic,
+ *        //        spesialisasi: doctor.specialization, ...})
+ *      } else {
+ *        tombol.disabled = true;                  // atau JANGAN di-disable
+ *        tombol.textContent = 'Booking jadwal ini melalui aplikasi Mobile JKN';
+ *        tombol.onclick = function () { arahkanMobileJkn_(doctor.name); };
+ *      }
+ *
+ *  kirimBookingAfya() sendiri juga menegakkan aturan ini: bila kanal
+ *  MOBILE_JKN, booking TIDAK diteruskan ke backend & WhatsApp — pasien
+ *  hanya ditampilkan arahan Mobile JKN (dan tercatat di statistik).
+ *
+ *  ------------------------------------------------------------------------
  *  FIELD TAMBAHAN UNTUK FORM BOOKING (tambahkan ke dialog "Booking jadwal
  *  (Non BPJS)" di index.html, sebelum tombol "Lanjut ke WhatsApp"):
  *
@@ -95,6 +122,52 @@
     });
   }, true);
 
+  /* ---------------- Aturan kanal booking (6 Des 2026) ----------------
+   * CERMIN dari aturan di worker (afya-sync-worker.js) & backend
+   * (Code-AfyaSync.gs). Bila daftar bukan-spesialis disesuaikan, ubah di
+   * ketiga tempat agar web, backend, dan worker tidak berbeda. */
+  var BUKAN_SPESIALIS_WEB = ['dokter umum', 'umum', 'kedokteran umum', 'general practitioner', 'dokter gigi umum'];
+  var KLINIK_BUKAN_SPESIALIS_WEB = ['igd', 'mcu', 'klinik umum'];
+
+  /**
+   * Kanal satu jadwal dokter: 'PADMA' (boleh booking di website) hanya
+   * bila klinik berlabel Padma + spesialisasi spesialis + payer Non BPJS.
+   * Bila backend/worker sudah mengirim field doctor.kanal, itu yang dipakai.
+   */
+  function kanalDokter_(doctor) {
+    if (!doctor) return 'MOBILE_JKN';
+    if (doctor.kanal) return String(doctor.kanal).toUpperCase() === 'PADMA' ? 'PADMA' : 'MOBILE_JKN';
+    var klinik = String(doctor.clinic || '').toLowerCase();
+    var spec = String(doctor.specialization || '').trim().toLowerCase();
+    var payer = String(doctor.payer || '').trim().toLowerCase();
+    var spesialis = !!spec && BUKAN_SPESIALIS_WEB.indexOf(spec) < 0 &&
+      !KLINIK_BUKAN_SPESIALIS_WEB.some(function (k) { return klinik.indexOf(k) >= 0; });
+    return (/padma/.test(klinik) && spesialis && payer === 'non bpjs') ? 'PADMA' : 'MOBILE_JKN';
+  }
+  window.kanalDokter_ = kanalDokter_;
+
+  /**
+   * Tampilkan arahan Mobile JKN untuk jadwal non-Padma / non-spesialis.
+   * Tercatat ke statistik sebagai event 'diarahkan_mobile_jkn'. Keterangan
+   * ditampilkan di #afya-status-detail bila elemen itu ada, selain itu
+   * lewat alert sederhana.
+   */
+  function arahkanMobileJkn_(namaDokter) {
+    trackEvent('diarahkan_mobile_jkn', namaDokter || '', {});
+    var pesan = 'Booking jadwal ini melalui aplikasi Mobile JKN. ' +
+      'Jadwal ini bukan jadwal Padma dokter spesialis, sehingga di website hanya ditampilkan informasinya.';
+    if (namaDokter) pesan = 'Booking untuk ' + namaDokter + ' melalui aplikasi Mobile JKN. ' +
+      'Jadwal ini bukan jadwal Padma dokter spesialis, sehingga di website hanya ditampilkan informasinya.';
+    var box = document.getElementById('afya-status-detail');
+    if (box) {
+      box.innerHTML = '<div style="padding:8px 0;color:#1e40af;">' + pesan.replace(/</g, '&lt;') + '</div>';
+    } else if (window.alert) {
+      window.alert(pesan);
+    }
+    return pesan;
+  }
+  window.arahkanMobileJkn_ = arahkanMobileJkn_;
+
   /* ---------------- Util tanggal ---------------- */
   function ymd_(d) {
     var p = function (n) { return String(n).padStart(2, '0'); };
@@ -149,15 +222,22 @@
   function renderStatusBadge_(doctor) {
     var s = doctor ? statusHariIni_(doctor.name, doctor.clinic || '') : null;
     var dasar = 'display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;';
+    var badge;
     if (s && s.status === 'TIDAK_PRAKTEK') {
-      return '<span class="afya-badge afya-badge-libur" style="' + dasar + 'background:#fde8e8;color:#9b1c1c;">' +
+      badge = '<span class="afya-badge afya-badge-libur" style="' + dasar + 'background:#fde8e8;color:#9b1c1c;">' +
         'Tidak Praktek s/d ' + tglSingkat_(s.berlakuSampai) + '</span>';
-    }
-    if (s && s.status === 'BERUBAH_SEMENTARA') {
-      return '<span class="afya-badge afya-badge-berubah" style="' + dasar + 'background:#fef3c7;color:#92400e;">' +
+    } else if (s && s.status === 'BERUBAH_SEMENTARA') {
+      badge = '<span class="afya-badge afya-badge-berubah" style="' + dasar + 'background:#fef3c7;color:#92400e;">' +
         'Berubah Sementara s/d ' + tglSingkat_(s.berlakuSampai) + '</span>';
+    } else {
+      badge = '<span class="afya-badge afya-badge-praktek" style="' + dasar + 'background:#def7ec;color:#03543f;">Praktek</span>';
     }
-    return '<span class="afya-badge afya-badge-praktek" style="' + dasar + 'background:#def7ec;color:#03543f;">Praktek</span>';
+    // Badge kanal (aturan 6 Des 2026): jadwal non-Padma diberi penanda
+    // bahwa bookingnya lewat Mobile JKN, bukan lewat website.
+    if (doctor && kanalDokter_(doctor) === 'MOBILE_JKN') {
+      badge += ' <span class="afya-badge afya-badge-jkn" style="' + dasar + 'background:#e0e7ff;color:#3730a3;">Booking via Mobile JKN</span>';
+    }
+    return badge;
   }
   window.renderStatusBadge_ = renderStatusBadge_;
   window.statusDokterPada_ = statusPada_;
@@ -199,14 +279,27 @@
   }
 
   /**
-   * kirimBookingAfya(formData) -> Promise<{tercatat:boolean, id?:string, error?:string}>
-   * Alur: (1) catat statistik, (2) POST submitBookingAfya ke backend
+   * kirimBookingAfya(formData) -> Promise<{tercatat:boolean, id?:string, error?:string, diarahkan?:string}>
+   * Alur: (0) GERBANG KANAL — hanya jadwal PADMA yang lanjut; kanal
+   * MOBILE_JKN langsung diarahkan (arahkanMobileJkn_) tanpa POST & tanpa WA.
+   * Untuk PADMA: (1) catat statistik, (2) POST submitBookingAfya ke backend
    * (masuk AntreanBooking -> diproses worker ke AFYA), (3) APA PUN hasilnya,
    * tetap buka WhatsApp petugas (formData.waUrl) seperti alur lama — supaya
    * pasien tidak pernah kehilangan jalur booking.
+   * formData sebaiknya membawa clinic + spesialisasi (+ kanal bila sudah
+   * diketahui dari kartu dokter) agar gerbang kanal akurat.
    */
   function kirimBookingAfya(formData) {
     var f = formData || {};
+    // GERBANG KANAL (aturan keras 6 Des 2026): hanya jadwal PADMA yang
+    // diteruskan ke backend + WhatsApp. Kanal MOBILE_JKN -> pasien hanya
+    // ditampilkan arahan Mobile JKN; TIDAK ada POST booking & TIDAK ada WA.
+    var kanal = f.kanal ? String(f.kanal).toUpperCase()
+      : kanalDokter_({ clinic: f.clinic || '', specialization: f.spesialisasi || '', payer: f.payer || 'Non BPJS' });
+    if (kanal !== 'PADMA') {
+      arahkanMobileJkn_(f.dokter);
+      return Promise.resolve({ tercatat: false, diarahkan: 'MOBILE_JKN', error: 'Jadwal ini dilayani melalui Mobile JKN' });
+    }
     trackEvent('booking_submit', f.dokter || '', { tanggalRencana: f.tanggalRencana || '', penjaminan: f.penjaminan || '' });
     var salah = validasiBooking_(f);
     var janji;
@@ -230,14 +323,21 @@
           trackEvent('booking_tercatat_afya', f.dokter || '', { id: j.data && j.data.id });
           return { tercatat: true, id: j.data && j.data.id };
         }
+        // Backend menegakkan gerbang kanal yang sama: jadwal non-Padma
+        // dibalas diarahkan=MOBILE_JKN -> tampilkan arahan, JANGAN buka WA.
+        if (j && j.diarahkan === 'MOBILE_JKN') {
+          arahkanMobileJkn_(f.dokter);
+          return { tercatat: false, diarahkan: 'MOBILE_JKN', error: j.message || 'Jadwal ini dilayani melalui Mobile JKN' };
+        }
         return { tercatat: false, error: (j && j.error) || 'Backend menolak booking.' };
       }).catch(function (e) {
         return { tercatat: false, error: String(e && e.message || e) };
       });
     }
     return janji.then(function (hasil) {
-      // Alur lama TIDAK diubah: pasien tetap lanjut ke WhatsApp petugas.
-      if (f.waUrl) {
+      // Alur lama TIDAK diubah untuk jadwal PADMA: pasien tetap lanjut ke
+      // WhatsApp petugas. Untuk yang diarahkan ke Mobile JKN, WA TIDAK dibuka.
+      if (f.waUrl && !hasil.diarahkan) {
         trackEvent('booking_click_wa', f.dokter || '', { tercatat: hasil.tercatat });
         window.open(f.waUrl, '_blank');
       }
