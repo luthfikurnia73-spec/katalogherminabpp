@@ -45,6 +45,29 @@ const AFYA_SCHEMA_ = {
   Statistik:     ['timestamp', 'branch', 'event', 'category', 'label', 'value', 'meta']
 };
 
+/* ---------- Aturan kanal booking (perintah user 6 Des 2026) ----------
+ * Booking website HANYA untuk jadwal PADMA (klinik berlabel "Padma") dan
+ * dokter SPESIALIS. Semua jadwal lain (Kamala / tanpa label Padma /
+ * dokter umum) diarahkan ke Mobile JKN. Dua konstanta di bawah adalah
+ * CERMIN dari BUKAN_SPESIALIS & KLINIK_BUKAN_SPESIALIS di worker
+ * (afya-sync-worker.js) — bila daftarnya disesuaikan, ubah di kedua
+ * tempat agar gerbang backend & worker tidak berbeda. */
+const AFYA_BUKAN_SPESIALIS_ = ['dokter umum', 'umum', 'kedokteran umum', 'general practitioner', 'dokter gigi umum'];
+const AFYA_KLINIK_BUKAN_SPESIALIS_ = ['igd', 'mcu', 'klinik umum'];
+
+/** true bila booking boleh diproses web: klinik Padma + spesialisasi spesialis. */
+function afyaBookingEligible_(clinic, spesialisasi) {
+  const klinik = String(clinic || '').toLowerCase();
+  const spec = String(spesialisasi || '').trim().toLowerCase();
+  if (!/padma/.test(klinik)) return false;               // wajib berlabel Padma
+  if (!spec) return false;
+  if (AFYA_BUKAN_SPESIALIS_.indexOf(spec) >= 0) return false;
+  for (let i = 0; i < AFYA_KLINIK_BUKAN_SPESIALIS_.length; i++) {
+    if (klinik.indexOf(AFYA_KLINIK_BUKAN_SPESIALIS_[i]) >= 0) return false;
+  }
+  return true;
+}
+
 /**
  * Ambil sheet modul AFYA; buat + isi header bila belum ada.
  * Sengaja TIDAK bergantung penuh pada getSheet_()/SCHEMA Code.gs supaya
@@ -174,7 +197,11 @@ function handleGetJadwalAfya_(e) {
 
 /* ============================================================================
  *  3) submitBookingAfya — web mengirim booking pasien (dari form katalog).
- *     Booking masuk AntreanBooking berstatus BARU untuk diproses worker.
+ *     Booking Padma + spesialis masuk AntreanBooking berstatus BARU untuk
+ *     diproses worker. Booking di luar itu (aturan kanal 6 Des 2026)
+ *     DITOLAK sebagai booking web: tetap dicatat berstatus
+ *     ARAHKAN_MOBILE_JKN agar terukur di statistik, pasien diarahkan ke
+ *     aplikasi Mobile JKN, dan worker TIDAK akan memprosesnya.
  *     CATATAN: endpoint ini publik (dari browser pasien) — validasi ketat,
  *     dan TIDAK ada data pasien yang dikembalikan selain id antrean sendiri.
  * ============================================================================ */
@@ -195,13 +222,35 @@ function handleSubmitBookingAfya_(data) {
   if (!tanggal) return fail_('Tanggal rencana berobat wajib diisi.');
   if (tanggal < today_()) return fail_('Tanggal rencana sudah lewat.');
 
+  // --- GERBANG KANAL (aturan keras user 6 Des 2026) ---
+  // Hanya jadwal PADMA + dokter spesialis yang boleh booking via website.
+  // Di luar itu: tetap dicatat (status ARAHKAN_MOBILE_JKN, TIDAK masuk
+  // antrean proses worker) + tercatat di Statistik, pasien diarahkan ke
+  // aplikasi Mobile JKN.
+  const clinicIn = clean_(data.clinic, 120);
+  const specIn = clean_(data.spesialisasi, 120);
   const id = 'BK-' + branch + '-' + Date.now();
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
+    if (!afyaBookingEligible_(clinicIn, specIn)) {
+      afyaSheet_('AntreanBooking').appendRow([
+        id, now_(), branch, nama, nik, tglLahir, noHp, clean_(data.alamat, 300), dokter,
+        specIn, clinicIn, tanggal, clean_(data.jamSlot, 20),
+        clean_(data.penjaminan, 40), clean_(data.petugasWa, 60), 'ARAHKAN_MOBILE_JKN', '',
+        '', 'Bukan jadwal Padma dokter spesialis — diarahkan ke Mobile JKN.', ''
+      ]);
+      afyaStat_(branch, 'booking_diarahkan_mobile_jkn', 'booking', dokter, 1,
+        { id: id, clinic: clinicIn, spesialisasi: specIn, tanggalRencana: tanggal });
+      return json_({
+        success: false, diarahkan: 'MOBILE_JKN',
+        message: 'Jadwal ini dilayani melalui Mobile JKN',
+        data: { id: id, status: 'ARAHKAN_MOBILE_JKN' }
+      });
+    }
     afyaSheet_('AntreanBooking').appendRow([
       id, now_(), branch, nama, nik, tglLahir, noHp, clean_(data.alamat, 300), dokter,
-      clean_(data.spesialisasi, 120), clean_(data.clinic, 120), tanggal, clean_(data.jamSlot, 20),
+      specIn, clinicIn, tanggal, clean_(data.jamSlot, 20),
       clean_(data.penjaminan, 40), clean_(data.petugasWa, 60), 'BARU', '', '', '', ''
     ]);
   } finally { lock.releaseLock(); }
@@ -234,13 +283,15 @@ function handleAdminBookingQueue_(data) {
 
 /* ============================================================================
  *  5) bookingResult — worker melaporkan hasil proses satu booking:
- *     status TERVERIFIKASI / TERBOOKING / TIDAK_DITEMUKAN / DITAHAN.
+ *     status TERVERIFIKASI / TERBOOKING / TIDAK_DITEMUKAN / DITAHAN /
+ *     ARAHKAN_MOBILE_JKN (gerbang kanal worker: bukan Padma / bukan
+ *     spesialis — pasien tidak dicari, appointment tidak dibuat).
  * ============================================================================ */
 function handleBookingResult_(data) {
   if (!afyaCheckKey_(data)) return fail_('Kunci worker salah (WORKER_KEY).');
   const id = clean_(data.id, 40);
   const status = clean_(data.status, 30).toUpperCase();
-  const allowed = ['TERVERIFIKASI', 'TERBOOKING', 'TIDAK_DITEMUKAN', 'DITAHAN'];
+  const allowed = ['TERVERIFIKASI', 'TERBOOKING', 'TIDAK_DITEMUKAN', 'DITAHAN', 'ARAHKAN_MOBILE_JKN'];
   if (!id) return fail_('id booking wajib diisi.');
   if (allowed.indexOf(status) < 0) return fail_('Status tidak dikenal: ' + status);
 
