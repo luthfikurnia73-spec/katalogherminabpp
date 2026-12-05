@@ -133,42 +133,63 @@ Pengaman bawaan mode booking:
   Appointment List; hasil akhir selalu dilaporkan balik (`bookingResult`)
   sehingga sheet Statistik mencatat `booking_terbooking`, dsb.
 
-## Aturan kanal booking (Padma vs Mobile JKN)
+## Aturan kanal booking & tampilan (Padma vs Mobile JKN vs Tidak Ditampilkan)
 
-Perintah user 6 Des 2026 — **aturan keras** yang ditegakkan di tiga lapis
-(web, backend, worker):
+Perintah user 6 Des 2026 — **aturan FINAL** yang ditegakkan di tiga lapis
+(web, backend, worker). Ada **tiga kelompok** jadwal:
 
-- **Booking di website HANYA untuk jadwal PADMA** — klinik yang namanya
-  mengandung kata "Padma" (kolom `Clinic` AFYA, mis. *Klinik Jantung dan
-  Pembuluh Darah Padma*) — **dan HANYA untuk dokter spesialis**.
-- **Appointment hanya dibuat untuk dokter spesialis.** Spesialisasi yang
-  dianggap **bukan** spesialis tercantum di konstanta `BUKAN_SPESIALIS`
-  (worker), dicerminkan sebagai `AFYA_BUKAN_SPESIALIS_` (backend) dan
-  `BUKAN_SPESIALIS_WEB` (web): `dokter umum`, `umum`, `kedokteran umum`,
-  `general practitioner`, `dokter gigi umum`. Klinik yang namanya
-  mengandung `IGD`, `MCU`, atau `Klinik Umum` juga dianggap bukan
-  spesialis. **User bisa menyesuaikan daftar ini** — ubah konstantanya di
-  ketiga file agar gerbangnya tetap sama.
-- Semua jadwal lain — **Kamala, spesialis tanpa label Padma, dokter
-  umum** — tetap **ditampilkan sebagai informasi jadwal**, tetapi
-  kanalnya `MOBILE_JKN`: kartu dokter berpenanda "Booking via Mobile
-  JKN", tombol booking diganti arahan *"Booking jadwal ini melalui
-  aplikasi Mobile JKN"*, dan tidak ada appointment yang dibuat.
+- **PADMA — booking di website HANYA untuk jadwal PADMA** — klinik yang
+  namanya mengandung kata "Padma" (kolom `Clinic` AFYA, mis. *Klinik
+  Jantung dan Pembuluh Darah Padma*) — **dan HANYA untuk dokter
+  spesialis**, dengan payer Non BPJS. **Dokter Gigi Umum termasuk boleh
+  booking** (perintah user 6 Des 2026), selama kliniknya Padma.
+  **Appointment hanya dibuat untuk kelompok ini.**
+- **MOBILE_JKN — tampil sebagai informasi, booking diarahkan.** Semua
+  jadwal lain yang tampil — **Kamala, spesialis tanpa label Padma,
+  semua baris BPJS** — kanalnya `MOBILE_JKN`: kartu dokter berpenanda
+  "Booking via Mobile JKN", tombol booking diganti arahan *"Booking
+  jadwal ini melalui aplikasi Mobile JKN"*, dan tidak ada appointment
+  yang dibuat.
+- **TIDAK DITAMPILKAN — Dokter Umum & Fisioterapis.** Jadwal mereka
+  **tidak muncul di website sama sekali** (bukan diarahkan ke Mobile
+  JKN — hilang dari keluaran web), untuk semua klinik & payer. Ini
+  hanya filter tampilan di transformasi worker; **data AFYA tidak
+  diubah**. Status jadwal mereka (Tidak Praktek dll) juga tidak
+  dihasilkan, dan booking untuk mereka ditolak sebagai
+  `TIDAK_TERSEDIA`.
+- Konstanta yang mengatur (user bisa menyesuaikan — ubah di ketiga file
+  agar gerbangnya tetap sama):
+  - `BUKAN_SPESIALIS` (worker) / `AFYA_BUKAN_SPESIALIS_` (backend) /
+    `BUKAN_SPESIALIS_WEB` (web): `dokter umum`, `umum`, `kedokteran
+    umum`, `general practitioner`. Klinik yang namanya mengandung
+    `IGD`, `MCU`, atau `Klinik Umum` juga dianggap bukan spesialis.
+    *Catatan: `dokter gigi umum` SENGAJA tidak ada di daftar ini.*
+  - `SEMBUNYIKAN_SPESIALISASI` (worker) / `AFYA_SEMBUNYIKAN_SPESIALISASI_`
+    (backend) / `SEMBUNYIKAN_SPESIALISASI_WEB` (web): `dokter umum`,
+    `umum`, `kedokteran umum`, `general practitioner`, `fisioterapis`,
+    `fisioterapi`, `physiotherapist`, `physiotherapy`.
 - Penegakan berlapis:
-  1. **Worker (mode jadwal)** menandai setiap baris jadwal dengan
-     `kanal` (`PADMA`/`MOBILE_JKN`) + `bookingEligible`. Baris payer
-     `BPJS` tidak pernah eligible — booking website adalah jalur Padma
-     Non BPJS.
-  2. **Web** (`kanalDokter_`) mengganti/menonaktifkan tombol booking
-     untuk kanal `MOBILE_JKN` dan `kirimBookingAfya()` menolak meneruskan
-     booking non-Padma ke backend maupun WhatsApp.
-  3. **Backend** (`submitBookingAfya`) menolak booking non-Padma /
-     non-spesialis: tetap dicatat di `AntreanBooking` berstatus
-     `ARAHKAN_MOBILE_JKN` + event Statistik `booking_diarahkan_mobile_jkn`,
-     dan membalas `{success:false, diarahkan:"MOBILE_JKN"}`.
-  4. **Worker (mode booking)** memeriksa ulang kelayakan sebelum mencari
-     pasien: tidak eligible → hasil `ARAHKAN_MOBILE_JKN`, pasien tidak
-     dicari, appointment tidak dibuat.
+  1. **Worker (mode jadwal)** melewati baris tersembunyi di
+     transformasi (jumlahnya dilaporkan sebagai `meta.hiddenCount` +
+     log), menandai setiap baris yang tampil dengan `kanal`
+     (`PADMA`/`MOBILE_JKN`) + `bookingEligible`, dan tidak menghasilkan
+     status untuk dokter tersembunyi. Baris payer `BPJS` tidak pernah
+     eligible — booking website adalah jalur Padma Non BPJS.
+  2. **Web** menyaring ulang baris tersembunyi di `muatJadwalAfya`
+     (pengaman ganda), mengganti/menonaktifkan tombol booking untuk
+     kanal `MOBILE_JKN`, dan `kirimBookingAfya()` menolak meneruskan
+     booking non-Padma maupun booking tersembunyi ke backend/WhatsApp.
+  3. **Backend** (`submitBookingAfya`) menolak booking tersembunyi
+     (dicatat berstatus `TIDAK_TERSEDIA` + event Statistik
+     `booking_ditolak_tidak_tersedia`, balasan
+     `{success:false, tidakTersedia:true}`) dan booking non-Padma /
+     non-spesialis (dicatat berstatus `ARAHKAN_MOBILE_JKN` + event
+     Statistik `booking_diarahkan_mobile_jkn`, balasan
+     `{success:false, diarahkan:"MOBILE_JKN"}`).
+  4. **Worker (mode booking)** memeriksa ulang sebelum mencari pasien:
+     tersembunyi → hasil `TIDAK_TERSEDIA`; tidak eligible → hasil
+     `ARAHKAN_MOBILE_JKN`. Keduanya: pasien tidak dicari, appointment
+     tidak dibuat.
 
 ## Langkah 3 — Web (index.html katalog)
 
