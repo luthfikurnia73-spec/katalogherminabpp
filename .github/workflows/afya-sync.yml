@@ -1,0 +1,61 @@
+name: AFYA Sync
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Mode worker: jadwal, booking, atau semua"
+        required: true
+        default: "semua"
+        type: choice
+        options:
+          - semua
+          - jadwal
+          - booking
+
+concurrency:
+  group: afya-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    env:
+      AFYA_BPP_USER: ${{ secrets.AFYA_BPP_USER }}
+      AFYA_BPP_PASS: ${{ secrets.AFYA_BPP_PASS }}
+      BACKEND_KEY: ${{ secrets.BACKEND_KEY }}
+      DRY_RUN: ${{ vars.DRY_RUN || '1' }}
+      MODE: ${{ github.event.inputs.mode || 'semua' }}
+    steps:
+      - name: Penjaga secrets AFYA
+        run: |
+          if [ -z "$AFYA_BPP_USER" ]; then
+            echo "::warning::Secrets AFYA belum diisi — lewati run ini"
+            echo "SKIP=1" >> "$GITHUB_ENV"
+          fi
+      - name: Checkout
+        if: env.SKIP != '1'
+        uses: actions/checkout@v4
+      - name: Setup Node.js 20
+        if: env.SKIP != '1'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependensi worker
+        if: env.SKIP != '1'
+        working-directory: afya-worker
+        run: npm install
+      - name: Install Chromium Playwright
+        if: env.SKIP != '1'
+        working-directory: afya-worker
+        run: npx playwright install --with-deps chromium
+      - name: Sinkron jadwal AFYA ke katalog
+        if: env.SKIP != '1' && env.MODE != 'booking'
+        working-directory: afya-worker
+        run: node afya-sync-worker.js --mode=jadwal
+      - name: Proses antrean booking ke AFYA
+        if: env.SKIP != '1' && env.MODE != 'jadwal'
+        working-directory: afya-worker
+        run: node afya-sync-worker.js --mode=booking
