@@ -1,0 +1,5 @@
+afya-worker/node_modules/
+afya-worker/data/
+afya-worker/state/
+*.log
+.env
