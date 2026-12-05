@@ -133,6 +133,43 @@ Pengaman bawaan mode booking:
   Appointment List; hasil akhir selalu dilaporkan balik (`bookingResult`)
   sehingga sheet Statistik mencatat `booking_terbooking`, dsb.
 
+## Aturan kanal booking (Padma vs Mobile JKN)
+
+Perintah user 6 Des 2026 — **aturan keras** yang ditegakkan di tiga lapis
+(web, backend, worker):
+
+- **Booking di website HANYA untuk jadwal PADMA** — klinik yang namanya
+  mengandung kata "Padma" (kolom `Clinic` AFYA, mis. *Klinik Jantung dan
+  Pembuluh Darah Padma*) — **dan HANYA untuk dokter spesialis**.
+- **Appointment hanya dibuat untuk dokter spesialis.** Spesialisasi yang
+  dianggap **bukan** spesialis tercantum di konstanta `BUKAN_SPESIALIS`
+  (worker), dicerminkan sebagai `AFYA_BUKAN_SPESIALIS_` (backend) dan
+  `BUKAN_SPESIALIS_WEB` (web): `dokter umum`, `umum`, `kedokteran umum`,
+  `general practitioner`, `dokter gigi umum`. Klinik yang namanya
+  mengandung `IGD`, `MCU`, atau `Klinik Umum` juga dianggap bukan
+  spesialis. **User bisa menyesuaikan daftar ini** — ubah konstantanya di
+  ketiga file agar gerbangnya tetap sama.
+- Semua jadwal lain — **Kamala, spesialis tanpa label Padma, dokter
+  umum** — tetap **ditampilkan sebagai informasi jadwal**, tetapi
+  kanalnya `MOBILE_JKN`: kartu dokter berpenanda "Booking via Mobile
+  JKN", tombol booking diganti arahan *"Booking jadwal ini melalui
+  aplikasi Mobile JKN"*, dan tidak ada appointment yang dibuat.
+- Penegakan berlapis:
+  1. **Worker (mode jadwal)** menandai setiap baris jadwal dengan
+     `kanal` (`PADMA`/`MOBILE_JKN`) + `bookingEligible`. Baris payer
+     `BPJS` tidak pernah eligible — booking website adalah jalur Padma
+     Non BPJS.
+  2. **Web** (`kanalDokter_`) mengganti/menonaktifkan tombol booking
+     untuk kanal `MOBILE_JKN` dan `kirimBookingAfya()` menolak meneruskan
+     booking non-Padma ke backend maupun WhatsApp.
+  3. **Backend** (`submitBookingAfya`) menolak booking non-Padma /
+     non-spesialis: tetap dicatat di `AntreanBooking` berstatus
+     `ARAHKAN_MOBILE_JKN` + event Statistik `booking_diarahkan_mobile_jkn`,
+     dan membalas `{success:false, diarahkan:"MOBILE_JKN"}`.
+  4. **Worker (mode booking)** memeriksa ulang kelayakan sebelum mencari
+     pasien: tidak eligible → hasil `ARAHKAN_MOBILE_JKN`, pasien tidak
+     dicari, appointment tidak dibuat.
+
 ## Langkah 3 — Web (index.html katalog)
 
 1. Unggah `web/jadwal-afya.js` ke hosting yang sama dengan `index.html`,
