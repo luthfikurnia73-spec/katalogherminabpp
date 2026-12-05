@@ -1,0 +1,11 @@
+[
+  {
+    "afyaBase": "https://afya-bpp.herminahospitals.com",
+    "afyaPassEnv": "AFYA_BPP_PASS",
+    "afyaUserEnv": "AFYA_BPP_USER",
+    "backendKeyEnv": "BACKEND_KEY",
+    "backendUrl": "https://script.google.com/macros/s/AKfycbzgzEkdr4DHS39WtneK1wkxgkHhVoE-Qnwk8-dd70M3w2WeaYoys7FA3bIaS3U4DYrz0A/exec",
+    "code": "BPP",
+    "name": "RS Hermina Balikpapan"
+  }
+]
