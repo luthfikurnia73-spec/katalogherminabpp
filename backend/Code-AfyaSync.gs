@@ -7,12 +7,13 @@
  *  ss_(), json_(), fail_(), clean_(), now_(), today_(), dstr_().
  *
  *  ------------------------------------------------------------------------
- *  LANGKAH 1 — Tambahkan 4 entri ini ke konstanta SCHEMA di Code.gs
+ *  LANGKAH 1 — Tambahkan 5 entri ini ke konstanta SCHEMA di Code.gs
  *  (agar getSheet_() membuat sheet + header otomatis):
  *
  *    JadwalAFYA:    ['branch','doctorName','specialization','clinic','spesialisasiKey','day','schedule','payer','maxSlotAll','maxSlotBpjs','durationPerSlot','updatedAt'],
  *    StatusJadwal:  ['branch','doctorName','clinic','date','status','keterangan','berlakuMulai','berlakuSampai','updatedAt'],
- *    AntreanBooking:['id','timestamp','branch','namaPasien','nik','tglLahir','noHp','alamat','dokter','spesialisasi','clinic','tanggalRencana','jamSlot','penjaminan','petugasWa','status','medicalRecordNo','bookingCode','note','processedAt'],
+ *    AntreanBooking:['id','timestamp','branch','namaPasien','nik','tglLahir','noHp','alamat','dokter','spesialisasi','clinic','tanggalRencana','jamSlot','penjaminan','petugasWa','status','medicalRecordNo','bookingCode','note','processedAt','verifikasiId'],
+ *    Verifikasi:    ['id','timestamp','branch','nik','noRm','nama','tglLahir','noHp','status','hasilMasked','bookingId','updatedAt'],
  *    Statistik:     ['timestamp','branch','event','category','label','value','meta'],
  *
  *  (Modul ini juga punya helper afyaSheet_() sendiri sebagai pengaman:
@@ -21,15 +22,20 @@
  *  LANGKAH 2 — Tambahkan case berikut ke switch di doPost(e) Code.gs,
  *  SEBELUM "default:" :
  *
- *      case 'syncJadwalAfya':    return handleSyncJadwalAfya_(data);
- *      case 'submitBookingAfya': return handleSubmitBookingAfya_(data);
- *      case 'adminBookingQueue': return handleAdminBookingQueue_(data);
- *      case 'bookingResult':     return handleBookingResult_(data);
- *      case 'trackEvent':        return handleTrackEvent_(data);
+ *      case 'syncJadwalAfya':       return handleSyncJadwalAfya_(data);
+ *      case 'submitBookingAfya':    return handleSubmitBookingAfya_(data);
+ *      case 'adminBookingQueue':    return handleAdminBookingQueue_(data);
+ *      case 'bookingResult':        return handleBookingResult_(data);
+ *      case 'trackEvent':           return handleTrackEvent_(data);
+ *      case 'submitVerifikasi':     return handleSubmitVerifikasi_(data);
+ *      case 'adminVerifikasiQueue':return handleAdminVerifikasiQueue_(data);
+ *      case 'verifikasiResult':     return handleVerifikasiResult_(data);
+ *      case 'konfirmasiVerifikasi':return handleKonfirmasiVerifikasi_(data);
  *
  *  LANGKAH 3 — Tambahkan case berikut ke switch di doGet(e) Code.gs:
  *
- *      case 'getJadwalAfya':     return handleGetJadwalAfya_(e);
+ *      case 'getJadwalAfya':        return handleGetJadwalAfya_(e);
+ *      case 'getVerifikasiStatus':  return handleGetVerifikasiStatus_(e);
  *
  *  LANGKAH 4 — Set Script Property: Project Settings > Script Properties >
  *  tambah  WORKER_KEY = <kunci rahasia bebas, samakan dengan env BACKEND_KEY
@@ -41,7 +47,8 @@
 const AFYA_SCHEMA_ = {
   JadwalAFYA:    ['branch', 'doctorName', 'specialization', 'clinic', 'spesialisasiKey', 'day', 'schedule', 'payer', 'maxSlotAll', 'maxSlotBpjs', 'durationPerSlot', 'updatedAt'],
   StatusJadwal:  ['branch', 'doctorName', 'clinic', 'date', 'status', 'keterangan', 'berlakuMulai', 'berlakuSampai', 'updatedAt'],
-  AntreanBooking:['id', 'timestamp', 'branch', 'namaPasien', 'nik', 'tglLahir', 'noHp', 'alamat', 'dokter', 'spesialisasi', 'clinic', 'tanggalRencana', 'jamSlot', 'penjaminan', 'petugasWa', 'status', 'medicalRecordNo', 'bookingCode', 'note', 'processedAt'],
+  AntreanBooking:['id', 'timestamp', 'branch', 'namaPasien', 'nik', 'tglLahir', 'noHp', 'alamat', 'dokter', 'spesialisasi', 'clinic', 'tanggalRencana', 'jamSlot', 'penjaminan', 'petugasWa', 'status', 'medicalRecordNo', 'bookingCode', 'note', 'processedAt', 'verifikasiId'],
+  Verifikasi:    ['id', 'timestamp', 'branch', 'nik', 'noRm', 'nama', 'tglLahir', 'noHp', 'status', 'hasilMasked', 'bookingId', 'updatedAt'],
   Statistik:     ['timestamp', 'branch', 'event', 'category', 'label', 'value', 'meta']
 };
 
@@ -118,6 +125,55 @@ function afyaObjects_(name) {
 function afyaCheckKey_(data) {
   const expected = PropertiesService.getScriptProperties().getProperty('WORKER_KEY');
   return !!expected && !!data && String(data.key || '') === String(expected);
+}
+
+/* ============================================================================
+ *  VERIFIKASI DATA OLEH PASIEN SENDIRI (perintah user 6 Des 2026)
+ *  Pasien mencari datanya SEBELUM appointment dengan No. RM (MRN), NIK,
+ *  Nama, Tanggal Lahir, No. HP — atau KOMBINASI-nya. Aturan kombinasi:
+ *   - Minimal DUA kunci yang valid.
+ *   - Bila ada NIK / No. RM: wajib ada >= 1 kunci pendamping
+ *     (Nama / Tanggal Lahir / No. HP).
+ *   - Tanpa NIK / No. RM: wajib Nama + Tanggal Lahir + No. HP (bertiga).
+ *   - Satu kunci saja selalu DITOLAK (terlalu lemah, rawan menebak data
+ *     orang lain).
+ *  Hasil pencarian worker hanya dikembalikan ke pasien dalam bentuk
+ *  TERMASK; pasien wajib menekan "Ya, ini data saya" (konfirmasiVerifikasi)
+ *  sebelum booking-nya boleh dieksekusi worker ke AFYA.
+ *  Fungsi validasi ini CERMIN dari validasiKunciVerifikasi() di worker
+ *  dan AFYA_VERIF.validasiKunci() di web — ubah di ketiga tempat bersamaan.
+ * ============================================================================ */
+function afyaValidasiKunciVerifikasi_(data) {
+  const d = data || {};
+  const nik = String(d.nik || '').replace(/\D/g, '');
+  const noRm = String(d.noRm || d.noRM || d.medicalRecordNo || '').trim();
+  const nama = String(d.nama || d.namaPasien || '').trim();
+  const tglLahir = dstr_(d.tglLahir || '');
+  const noHp = String(d.noHp || '').replace(/[\s-]/g, '');
+  const kunci = {
+    nik: /^\d{16}$/.test(nik) ? nik : '',
+    noRm: noRm.length >= 3 ? noRm : '',
+    nama: nama.replace(/[^a-zA-Z\s.'-]/g, '').trim().length >= 3 ? nama : '',
+    tglLahir: /^\d{4}-\d{2}-\d{2}$/.test(tglLahir) && tglLahir <= today_() ? tglLahir : '',
+    noHp: /^(\+?62|0)8\d{7,13}$/.test(noHp) ? noHp : ''
+  };
+  const jumlah = ['nik', 'noRm', 'nama', 'tglLahir', 'noHp']
+    .filter(function (k) { return !!kunci[k]; }).length;
+  const punyaUtama = !!(kunci.nik || kunci.noRm);
+  const pendamping = ['nama', 'tglLahir', 'noHp'].filter(function (k) { return !!kunci[k]; }).length;
+  if (jumlah < 2) return { ok: false, kunci: kunci, error: 'Isi minimal DUA data untuk pencarian (mis. NIK + tanggal lahir). Satu data saja tidak cukup demi keamanan data Anda.' };
+  if (punyaUtama && pendamping < 1) return { ok: false, kunci: kunci, error: 'Tambahkan satu data pendamping: tanggal lahir, nomor HP, atau nama.' };
+  if (!punyaUtama && !(kunci.nama && kunci.tglLahir && kunci.noHp)) {
+    return { ok: false, kunci: kunci, error: 'Tanpa NIK / No. Rekam Medis, pencarian wajib memakai Nama + Tanggal Lahir + No. HP sekaligus.' };
+  }
+  return { ok: true, kunci: kunci, error: '' };
+}
+
+/** Cari satu baris Verifikasi berdasarkan id. Kembalikan objek afyaObjects_ + row (atau null). */
+function afyaFindVerifikasi_(id) {
+  const pack = afyaObjects_('Verifikasi');
+  const row = pack.rows.filter(function (r) { return String(r.id) === String(id); })[0];
+  return row ? { pack: pack, row: row } : null;
 }
 
 /** Catat satu baris ke sheet Statistik. Tidak pernah melempar error. */
@@ -247,7 +303,7 @@ function handleSubmitBookingAfya_(data) {
   //     + tercatat di Statistik, pasien diarahkan ke aplikasi Mobile JKN.
   const clinicIn = clean_(data.clinic, 120);
   const specIn = clean_(data.spesialisasi, 120);
-  const id = 'BK-' + branch + '-' + Date.now();
+  const id = 'BK-' + branch + '-' + Date.now() + '-' + Math.floor(Math.random() * 1000000);
   const lock = LockService.getScriptLock();
   lock.waitLock(30000);
   try {
@@ -256,7 +312,7 @@ function handleSubmitBookingAfya_(data) {
         id, now_(), branch, nama, nik, tglLahir, noHp, clean_(data.alamat, 300), dokter,
         specIn, clinicIn, tanggal, clean_(data.jamSlot, 20),
         clean_(data.penjaminan, 40), clean_(data.petugasWa, 60), 'TIDAK_TERSEDIA', '',
-        '', 'Jadwal dokter ini tidak tersedia di website (Dokter Umum / Fisioterapis tidak ditampilkan).', ''
+        '', 'Jadwal dokter ini tidak tersedia di website (Dokter Umum / Fisioterapis tidak ditampilkan).', '', ''
       ]);
       afyaStat_(branch, 'booking_ditolak_tidak_tersedia', 'booking', dokter, 1,
         { id: id, clinic: clinicIn, spesialisasi: specIn, tanggalRencana: tanggal });
@@ -271,7 +327,7 @@ function handleSubmitBookingAfya_(data) {
         id, now_(), branch, nama, nik, tglLahir, noHp, clean_(data.alamat, 300), dokter,
         specIn, clinicIn, tanggal, clean_(data.jamSlot, 20),
         clean_(data.penjaminan, 40), clean_(data.petugasWa, 60), 'ARAHKAN_MOBILE_JKN', '',
-        '', 'Bukan jadwal Padma dokter spesialis — diarahkan ke Mobile JKN.', ''
+        '', 'Bukan jadwal Padma dokter spesialis — diarahkan ke Mobile JKN.', '', ''
       ]);
       afyaStat_(branch, 'booking_diarahkan_mobile_jkn', 'booking', dokter, 1,
         { id: id, clinic: clinicIn, spesialisasi: specIn, tanggalRencana: tanggal });
@@ -281,14 +337,31 @@ function handleSubmitBookingAfya_(data) {
         data: { id: id, status: 'ARAHKAN_MOBILE_JKN' }
       });
     }
+    // Verifikasi pasien (opsional): bila pasien sudah verifikasi & konfirmasi
+    // datanya di website, web mengirim verifikasiId. Tautannya disimpan apa
+    // adanya; keputusan akhir ada di worker (adminBookingQueue menyertakan
+    // status verifikasinya, dan worker hanya mengeksekusi booking yang
+    // verifikasinya KONFIRMASI dengan NIK yang sama).
+    const verifikasiId = clean_(data.verifikasiId || '', 40);
     afyaSheet_('AntreanBooking').appendRow([
       id, now_(), branch, nama, nik, tglLahir, noHp, clean_(data.alamat, 300), dokter,
       specIn, clinicIn, tanggal, clean_(data.jamSlot, 20),
-      clean_(data.penjaminan, 40), clean_(data.petugasWa, 60), 'BARU', '', '', '', ''
+      clean_(data.penjaminan, 40), clean_(data.petugasWa, 60), 'BARU', '', '', '', '', verifikasiId
     ]);
+    if (verifikasiId) {
+      const vf = afyaFindVerifikasi_(verifikasiId);
+      if (vf) {
+        const setB = function (col, val) {
+          const c = vf.pack.hdr.indexOf(col);
+          if (c >= 0) vf.pack.sh.getRange(vf.row._row, c + 1).setValue(val);
+        };
+        setB('bookingId', id);
+        setB('updatedAt', now_());
+      }
+    }
   } finally { lock.releaseLock(); }
 
-  afyaStat_(branch, 'booking_submit', 'booking', dokter, 1, { id: id, tanggalRencana: tanggal, penjaminan: data.penjaminan || '' });
+  afyaStat_(branch, 'booking_submit', 'booking', dokter, 1, { id: id, tanggalRencana: tanggal, penjaminan: data.penjaminan || '', verifikasiId: data.verifikasiId || '' });
   return json_({ success: true, data: { id: id, status: 'BARU' } });
 }
 
@@ -299,16 +372,31 @@ function handleSubmitBookingAfya_(data) {
 function handleAdminBookingQueue_(data) {
   if (!afyaCheckKey_(data)) return fail_('Kunci worker salah (WORKER_KEY).');
   const branch = clean_(data.branch || 'BPP', 10);
+  // Peta verifikasi untuk gerbang worker: booking hanya boleh dieksekusi
+  // bila verifikasi terkait berstatus KONFIRMASI dan NIK / No. RM-nya sama.
+  const verifById = {};
+  afyaObjects_('Verifikasi').rows.forEach(function (v) {
+    verifById[String(v.id)] = {
+      status: String(v.status || ''),
+      nik: String(v.nik || ''), noRm: String(v.noRm || ''), nama: String(v.nama || '')
+    };
+  });
   const queue = afyaObjects_('AntreanBooking').rows
     .filter(function (r) { return String(r.branch) === branch && String(r.status) === 'BARU'; })
     .slice(0, 50)
     .map(function (r) {
+      const vf = verifById[String(r.verifikasiId || '')] || null;
       return {
         id: r.id, timestamp: String(r.timestamp || ''), branch: r.branch,
         namaPasien: r.namaPasien, nik: String(r.nik || ''), tglLahir: dstr_(r.tglLahir),
         noHp: String(r.noHp || ''), alamat: r.alamat, dokter: r.dokter, spesialisasi: r.spesialisasi,
         clinic: r.clinic, tanggalRencana: dstr_(r.tanggalRencana), jamSlot: r.jamSlot,
-        penjaminan: r.penjaminan, petugasWa: r.petugasWa, status: r.status
+        penjaminan: r.penjaminan, petugasWa: r.petugasWa, status: r.status,
+        verifikasiId: String(r.verifikasiId || ''),
+        statusVerifikasi: vf ? vf.status : '',
+        verifikasiNik: vf ? vf.nik : '',
+        verifikasiNoRm: vf ? vf.noRm : '',
+        verifikasiNama: vf ? vf.nama : ''
       };
     });
   return json_({ success: true, data: { branch: branch, queue: queue } });
@@ -321,13 +409,17 @@ function handleAdminBookingQueue_(data) {
  *     spesialis — pasien tidak dicari, appointment tidak dibuat) /
  *     TIDAK_TERSEDIA (gerbang tampilan worker: spesialisasi tersembunyi
  *     Dokter Umum / Fisioterapis — pasien tidak dicari, appointment
- *     tidak dibuat).
+ *     tidak dibuat) /
+ *     DITAHAN_VERIFIKASI (gerbang verifikasi: booking belum punya
+ *     verifikasi pasien berstatus KONFIRMASI — BUKAN error, booking
+ *     menunggu pasien mengecek & mengonfirmasi datanya di website;
+ *     tercatat di Statistik sebagai event booking_ditahan_verifikasi).
  * ============================================================================ */
 function handleBookingResult_(data) {
   if (!afyaCheckKey_(data)) return fail_('Kunci worker salah (WORKER_KEY).');
   const id = clean_(data.id, 40);
   const status = clean_(data.status, 30).toUpperCase();
-  const allowed = ['TERVERIFIKASI', 'TERBOOKING', 'TIDAK_DITEMUKAN', 'DITAHAN', 'ARAHKAN_MOBILE_JKN', 'TIDAK_TERSEDIA'];
+  const allowed = ['TERVERIFIKASI', 'TERBOOKING', 'TIDAK_DITEMUKAN', 'DITAHAN', 'ARAHKAN_MOBILE_JKN', 'TIDAK_TERSEDIA', 'DITAHAN_VERIFIKASI'];
   if (!id) return fail_('id booking wajib diisi.');
   if (allowed.indexOf(status) < 0) return fail_('Status tidak dikenal: ' + status);
 
@@ -369,4 +461,171 @@ function handleTrackEvent_(data) {
     (data.value === undefined || data.value === null || data.value === '') ? '' : Number(data.value) || data.value,
     data.meta || {});
   return json_({ success: true });
+}
+
+/* ============================================================================
+ *  7) submitVerifikasi — pasien di website meminta pencarian datanya
+ *     (form "Cek Data Saya"). Endpoint publik: divalidasi ketat dengan
+ *     aturan kombinasi kunci (lihat afyaValidasiKunciVerifikasi_).
+ *     Permintaan dicatat ke sheet Verifikasi berstatus PENDING; worker
+ *     (mode verifikasi) yang benar-benar mencari ke AFYA. Balasan HANYA
+ *     berisi verifikasiId + status — tidak ada data pasien sama sekali.
+ * ============================================================================ */
+function handleSubmitVerifikasi_(data) {
+  const branch = clean_(data.branch || 'BPP', 10);
+  const v = afyaValidasiKunciVerifikasi_(data);
+  if (!v.ok) return fail_(v.error);
+  // Sufiks acak wajib ada: dua submit dalam milidetik yang sama tidak
+  // boleh menghasilkan id yang sama (id adalah kunci tautan booking).
+  const id = 'VF-' + branch + '-' + Date.now() + '-' + Math.floor(Math.random() * 1000000);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    afyaSheet_('Verifikasi').appendRow([
+      id, now_(), branch, v.kunci.nik, v.kunci.noRm, clean_(v.kunci.nama, 120),
+      v.kunci.tglLahir, v.kunci.noHp, 'PENDING', '', clean_(data.bookingId || '', 40), now_()
+    ]);
+  } finally { lock.releaseLock(); }
+  afyaStat_(branch, 'verifikasi_submit', 'verifikasi', '', 1, {
+    id: id, kunciDipakai: ['nik', 'noRm', 'nama', 'tglLahir', 'noHp'].filter(function (k) { return !!v.kunci[k]; }).join('+')
+  });
+  return json_({ success: true, data: { verifikasiId: id, status: 'PENDING' } });
+}
+
+/* ============================================================================
+ *  8) adminVerifikasiQueue — worker mengambil permintaan verifikasi
+ *     berstatus PENDING (per branch). Wajib kunci worker, maks 50.
+ *     Kunci pencarian dikirim UTUH hanya ke worker (saluran berkunci) —
+ *     tidak pernah dikembalikan ke browser pasien.
+ * ============================================================================ */
+function handleAdminVerifikasiQueue_(data) {
+  if (!afyaCheckKey_(data)) return fail_('Kunci worker salah (WORKER_KEY).');
+  const branch = clean_(data.branch || 'BPP', 10);
+  const queue = afyaObjects_('Verifikasi').rows
+    .filter(function (r) { return String(r.branch) === branch && String(r.status) === 'PENDING'; })
+    .slice(0, 50)
+    .map(function (r) {
+      return {
+        id: r.id, timestamp: String(r.timestamp || ''), branch: r.branch,
+        nik: String(r.nik || ''), noRm: String(r.noRm || ''), nama: String(r.nama || ''),
+        tglLahir: dstr_(r.tglLahir), noHp: String(r.noHp || ''),
+        bookingId: String(r.bookingId || '')
+      };
+    });
+  return json_({ success: true, data: { branch: branch, queue: queue } });
+}
+
+/* ============================================================================
+ *  9) verifikasiResult — worker melaporkan hasil pencarian di AFYA:
+ *     DITEMUKAN / TIDAK_DITEMUKAN / TIDAK_COCOK. hasilMasked WAJIB sudah
+ *     ter-mask dari worker (nama ter-mask, No. RM ter-mask, tahun lahir);
+ *     handler ini MENOLAK hasilMasked yang memuat NIK 16 digit atau nomor
+ *     HP utuh, sebagai pengaman ganda agar data penuh tidak pernah
+ *     tersimpan untuk ditampilkan ke web.
+ * ============================================================================ */
+function handleVerifikasiResult_(data) {
+  if (!afyaCheckKey_(data)) return fail_('Kunci worker salah (WORKER_KEY).');
+  const id = clean_(data.id, 40);
+  const status = clean_(data.status, 30).toUpperCase();
+  if (!id) return fail_('id verifikasi wajib diisi.');
+  if (['DITEMUKAN', 'TIDAK_DITEMUKAN', 'TIDAK_COCOK'].indexOf(status) < 0) {
+    return fail_('Status verifikasi tidak dikenal: ' + status);
+  }
+  let masked = data.hasilMasked || {};
+  if (typeof masked === 'string') { try { masked = JSON.parse(masked); } catch (e) { masked = {}; } }
+  const maskedStr = JSON.stringify(masked);
+  if (/\d{16}/.test(maskedStr) || /(\+?62|0)8\d{9,13}/.test(maskedStr.replace(/[\s-]/g, ''))) {
+    return fail_('hasilMasked ditolak: terdeteksi NIK / nomor HP utuh. Kirim hanya data ter-mask.');
+  }
+  const found = afyaFindVerifikasi_(id);
+  if (!found) return fail_('Verifikasi tidak ditemukan: ' + id);
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const set = function (col, val) {
+      const c = found.pack.hdr.indexOf(col);
+      if (c >= 0) found.pack.sh.getRange(found.row._row, c + 1).setValue(val);
+    };
+    set('status', status);
+    set('hasilMasked', status === 'DITEMUKAN' ? clean_(maskedStr, 600) : '');
+    set('updatedAt', now_());
+  } finally { lock.releaseLock(); }
+  if (status === 'DITEMUKAN') {
+    afyaStat_(clean_(data.branch || found.row.branch || 'BPP', 10), 'verifikasi_ditemukan', 'verifikasi', '', 1, { id: id });
+  }
+  return json_({ success: true, data: { id: id, status: status } });
+}
+
+/* ============================================================================
+ *  10) getVerifikasiStatus (doGet) — web me-polling status verifikasi
+ *      pasien: <API_URL>?action=getVerifikasiStatus&id=VF-...
+ *      Balasan HANYA: status + hasilMasked (bila DITEMUKAN). Data mentah
+ *      (NIK, No. HP, tanggal lahir penuh) TIDAK PERNAH keluar dari sini.
+ * ============================================================================ */
+function handleGetVerifikasiStatus_(e) {
+  const id = clean_((e && e.parameter && e.parameter.id) || '', 40);
+  if (!id) return fail_('id verifikasi wajib diisi.');
+  const found = afyaFindVerifikasi_(id);
+  if (!found) return fail_('Verifikasi tidak ditemukan.');
+  let masked = {};
+  try { masked = JSON.parse(String(found.row.hasilMasked || '{}')); } catch (err) { masked = {}; }
+  return json_({
+    success: true,
+    data: {
+      verifikasiId: id, status: String(found.row.status || ''),
+      hasilMasked: String(found.row.status) === 'DITEMUKAN' ? masked : {}
+    }
+  });
+}
+
+/* ============================================================================
+ *  11) konfirmasiVerifikasi — pasien menekan "Ya, ini data saya" /
+ *      "Bukan data saya" di website. Hanya verifikasi berstatus DITEMUKAN
+ *      yang bisa dikonfirmasi. setuju=true  -> KONFIRMASI (booking terkait
+ *      boleh dieksekusi worker); setuju=false -> DITOLAK_PASIEN.
+ *      Keduanya tercatat ke Statistik (verifikasi_konfirmasi /
+ *      verifikasi_ditolak). Endpoint publik: hanya mengubah status milik
+ *      verifikasiId itu sendiri, tidak mengembalikan data pasien.
+ * ============================================================================ */
+function handleKonfirmasiVerifikasi_(data) {
+  const id = clean_(data.verifikasiId || data.id || '', 40);
+  if (!id) return fail_('verifikasiId wajib diisi.');
+  const setuju = data.setuju === true || String(data.setuju).toLowerCase() === 'true' ||
+    String(data.setuju) === '1' || String(data.setuju || '').toLowerCase() === 'ya';
+  const found = afyaFindVerifikasi_(id);
+  if (!found) return fail_('Verifikasi tidak ditemukan.');
+  if (String(found.row.status) !== 'DITEMUKAN') {
+    return fail_('Verifikasi belum berstatus DITEMUKAN (status sekarang: ' + String(found.row.status || '-') + ').');
+  }
+  const statusBaru = setuju ? 'KONFIRMASI' : 'DITOLAK_PASIEN';
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const set = function (col, val) {
+      const c = found.pack.hdr.indexOf(col);
+      if (c >= 0) found.pack.sh.getRange(found.row._row, c + 1).setValue(val);
+    };
+    set('status', statusBaru);
+    set('updatedAt', now_());
+    // Reaktivasi booking yang tertahan menunggu verifikasi ini: booking
+    // berstatus DITAHAN_VERIFIKASI yang terkait (lewat verifikasiId di
+    // AntreanBooking, atau bookingId di baris Verifikasi ini) dikembalikan
+    // ke BARU agar diambil worker pada run berikutnya. Tanpa ini booking
+    // yang sudah dikonfirmasi pasien tidak akan pernah dieksekusi.
+    if (setuju) {
+      const bpack = afyaObjects_('AntreanBooking');
+      const cStatus = bpack.hdr.indexOf('status');
+      const cVerif = bpack.hdr.indexOf('verifikasiId');
+      bpack.rows.forEach(function (b) {
+        const terkait = (cVerif >= 0 && String(b.verifikasiId || '') === id) ||
+          String(found.row.bookingId || '') === String(b.id);
+        if (terkait && String(b.status) === 'DITAHAN_VERIFIKASI' && cStatus >= 0) {
+          bpack.sh.getRange(b._row, cStatus + 1).setValue('BARU');
+        }
+      });
+    }
+  } finally { lock.releaseLock(); }
+  afyaStat_(clean_(found.row.branch || 'BPP', 10),
+    setuju ? 'verifikasi_konfirmasi' : 'verifikasi_ditolak', 'verifikasi', '', 1, { id: id });
+  return json_({ success: true, data: { verifikasiId: id, status: statusBaru } });
 }

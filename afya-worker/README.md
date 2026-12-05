@@ -29,14 +29,14 @@ Isi paket:
 ## Langkah 1 — Backend (Apps Script)
 
 1. Buka proyek Apps Script katalog Anda, buka file `Code.gs`.
-2. Tambahkan 4 entri sheet ke konstanta `SCHEMA` (persis seperti di komentar
+2. Tambahkan 5 entri sheet ke konstanta `SCHEMA` (persis seperti di komentar
    kepala `backend/Code-AfyaSync.gs`): `JadwalAFYA`, `StatusJadwal`,
-   `AntreanBooking`, `Statistik`.
+   `AntreanBooking`, `Verifikasi`, `Statistik`.
 3. Tempel **seluruh isi** `backend/Code-AfyaSync.gs` di bagian bawah `Code.gs`.
 4. Tambahkan case-case baru ke `switch` di `doPost` dan `doGet`
    (potongan kodenya ada di komentar kepala file tersebut):
-   - doPost: `syncJadwalAfya`, `submitBookingAfya`, `adminBookingQueue`, `bookingResult`, `trackEvent`
-   - doGet: `getJadwalAfya`
+   - doPost: `syncJadwalAfya`, `submitBookingAfya`, `adminBookingQueue`, `bookingResult`, `trackEvent`, `submitVerifikasi`, `adminVerifikasiQueue`, `verifikasiResult`, `konfirmasiVerifikasi`
+   - doGet: `getJadwalAfya`, `getVerifikasiStatus`
 5. **Project Settings → Script Properties** → tambah properti:
    `WORKER_KEY` = kunci rahasia bebas Anda (contoh: rangkaian acak 24+ karakter).
    Kunci ini yang membedakan worker resmi dari publik: endpoint worker
@@ -191,6 +191,62 @@ Perintah user 6 Des 2026 — **aturan FINAL** yang ditegakkan di tiga lapis
      `ARAHKAN_MOBILE_JKN`. Keduanya: pasien tidak dicari, appointment
      tidak dibuat.
 
+## Verifikasi data oleh pasien (Cek Data Saya)
+
+Perintah user 6 Des 2026: pasien bisa mencari datanya sendiri **sebelum**
+appointment — dengan No. Rekam Medis (MRN), NIK, Nama, Tanggal Lahir,
+No. HP, atau **kombinasinya** — dan pasien **wajib mengonfirmasi** bahwa
+itu benar datanya sebelum booking dieksekusi ke AFYA.
+
+Alurnya:
+
+1. **Form "Cek Data Saya"** di website (modul `AFYA_VERIF` di
+   `web/jadwal-afya.js` — pasang wadah `<div id="afya-verif"></div>` di
+   dekat form booking lalu panggil `AFYA_VERIF.renderForm('afya-verif')`).
+   Aturan kombinasi kunci (sama di web, backend, dan worker):
+   - minimal **dua** kunci yang valid — satu kunci saja **ditolak**
+     (terlalu lemah & rawan menebak data orang lain);
+   - NIK / No. RM wajib disertai ≥ 1 pendamping (nama / tanggal lahir /
+     no. HP);
+   - tanpa NIK / No. RM wajib **Nama + Tanggal Lahir + No. HP** bertiga.
+2. Web mengirim `submitVerifikasi` → backend mencatat ke sheet
+   **Verifikasi** berstatus `PENDING` dan membalas `verifikasiId`.
+3. Worker **mode verifikasi** (`--mode=verifikasi`, atau ikut mode
+   `--mode=semua` sebelum booking) mengambil antrean `PENDING`
+   (`adminVerifikasiQueue`), mencari di Registration AFYA dengan kategori
+   terkuat (NIK → No. RM → No. HP → Tanggal Lahir → Nama), lalu menilai
+   kecocokan **semua** kunci: tepat 1 cocok → `DITEMUKAN`; 0 →
+   `TIDAK_DITEMUKAN`; >1 atau pendamping tidak cocok → `TIDAK_COCOK`.
+   Hasil dilaporkan lewat `verifikasiResult` **hanya dalam bentuk
+   ter-mask**: nama ter-mask (kata pertama utuh + sisanya bintang),
+   No. RM ter-mask (3 karakter terakhir), tanggal lahir hanya tahunnya.
+   **NIK dan No. HP utuh tidak pernah dikirim ke web** — backend bahkan
+   menolak `hasilMasked` yang terdeteksi memuat NIK/HP utuh.
+4. Web me-polling `getVerifikasiStatus` tiap 5 detik (maks 2 menit)
+   sambil menampilkan jujur *"sedang dicari di data RS…"* — karena worker
+   berjalan periodik, hasil **tidak instan**; bila waktu habis, pasien
+   ditawari lanjut lewat WhatsApp petugas.
+5. Pasien menekan **"Ya, ini data saya"** / **"Bukan data saya"** →
+   `konfirmasiVerifikasi` mencatat status `KONFIRMASI` /
+   `DITOLAK_PASIEN`. Konfirmasi "Ya" juga **mengaktifkan kembali**
+   booking terkait yang sedang `DITAHAN_VERIFIKASI` menjadi `BARU`.
+6. **Gerbang booking**: `submitBookingAfya` menerima `verifikasiId`
+   (tersimpan di kolom `verifikasiId` sheet AntreanBooking;
+   `adminBookingQueue` menyertakan `statusVerifikasi` + NIK/No. RM
+   verifikasi). Worker mode booking **hanya** mengeksekusi booking yang
+   verifikasinya `KONFIRMASI` dengan NIK/No. RM yang sama — selain itu
+   booking ditahan sebagai `DITAHAN_VERIFIKASI` (bukan error; menunggu
+   pasien). Di website, urutan alurnya: isi form → cek data → tampilkan
+   ter-mask → pasien konfirmasi → tombol WhatsApp + submit booking aktif.
+7. Semua tahap tercatat di sheet **Statistik**: `verifikasi_submit`,
+   `verifikasi_ditemukan`, `verifikasi_konfirmasi`, `verifikasi_ditolak`,
+   `booking_ditahan_verifikasi`.
+
+Jadwalkan mode verifikasi bersama mode booking (atau pakai
+`--mode=semua` untuk jadwal → verifikasi → booking dalam satu run).
+Mode verifikasi murni membaca AFYA, jadi tetap jalan walau versi AFYA
+berubah (yang ditahan penjaga versi hanya mode booking).
+
 ## Langkah 3 — Web (index.html katalog)
 
 1. Unggah `web/jadwal-afya.js` ke hosting yang sama dengan `index.html`,
@@ -206,6 +262,12 @@ Perintah user 6 Des 2026 — **aturan FINAL** yang ditegakkan di tiga lapis
    tercatat ke antrean backend **dulu**, lalu WhatsApp petugas tetap dibuka
    seperti alur lama — pasien tidak merasakan perubahan, RS mendapatkan
    salinan booking yang bisa diproses ke AFYA.
+   **Syarat baru (verifikasi pasien):** `kirimBookingAfya()` menolak
+   meneruskan booking yang belum punya verifikasi terkonfirmasi
+   (`perluVerifikasi: true`). Pasang form **"Cek Data Saya"** sebelum
+   form booking: taruh `<div id="afya-verif"></div>` lalu panggil
+   `AFYA_VERIF.renderForm('afya-verif')` — lihat bagian
+   *Verifikasi data oleh pasien* di atas.
 4. Tampilkan status dokter:
    - Badge di kartu dokter: sisipkan hasil `renderStatusBadge_(doctor)`
      (hijau *Praktek*, kuning *Berubah Sementara s/d …*, merah
