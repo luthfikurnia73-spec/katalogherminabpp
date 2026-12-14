@@ -177,13 +177,12 @@
    */
   function arahkanMobileJkn_(namaDokter) {
     trackEvent('diarahkan_mobile_jkn', namaDokter || '', {});
-    var pesan = 'Booking jadwal ini melalui aplikasi Mobile JKN. ' +
-      'Jadwal ini bukan jadwal Padma dokter spesialis, sehingga di website hanya ditampilkan informasinya.';
-    if (namaDokter) pesan = 'Booking untuk ' + namaDokter + ' melalui aplikasi Mobile JKN. ' +
-      'Jadwal ini bukan jadwal Padma dokter spesialis, sehingga di website hanya ditampilkan informasinya.';
+    var pesan = namaDokter
+      ? 'Booking ' + namaDokter + ' lewat aplikasi Mobile JKN.'
+      : 'Booking jadwal ini lewat aplikasi Mobile JKN.';
     var box = document.getElementById('afya-status-detail');
     if (box) {
-      box.innerHTML = '<div style="padding:8px 0;color:#1e40af;">' + pesan.replace(/</g, '&lt;') + '</div>';
+      box.innerHTML = '<div class="afya-note">' + pesan.replace(/</g, '&lt;') + '</div>';
     } else if (window.alert) {
       window.alert(pesan);
     }
@@ -203,9 +202,91 @@
     var p = String(ymd).slice(0, 10).split('-');
     return Number(p[2]) + ' ' + NAMA_BULAN[Number(p[1]) - 1] + ' ' + p[0];
   }
+  var NAMA_HARI = ['Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu', 'Minggu'];
+  function parseYmd_(ymd) {
+    var p = String(ymd || '').slice(0, 10).split('-');
+    if (p.length !== 3) return null;
+    var d = new Date(Number(p[0]), Number(p[1]) - 1, Number(p[2]));
+    return isNaN(d) ? null : d;
+  }
+  function tambahHari_(ymd, n) {
+    var d = parseYmd_(ymd); if (!d) return '';
+    d.setDate(d.getDate() + n); return ymd_(d);
+  }
+  function tglHari_(ymd) {
+    var d = parseYmd_(ymd); if (!d) return tglSingkat_(ymd);
+    return NAMA_HARI[(d.getDay() + 6) % 7] + ', ' + tglSingkat_(ymd);
+  }
+  /* "25–27 Desember 2026" (sebulan) / "30 Desember–2 Januari 2027". */
+  function rentangTgl_(mulai, sampai) {
+    if (!mulai || mulai === sampai) return tglSingkat_(sampai || mulai);
+    var a = String(mulai).split('-'), b = String(sampai).split('-');
+    if (a[0] === b[0] && a[1] === b[1])
+      return Number(a[2]) + '–' + Number(b[2]) + ' ' + NAMA_BULAN[Number(b[1]) - 1] + ' ' + b[0];
+    if (a[0] === b[0])
+      return Number(a[2]) + ' ' + NAMA_BULAN[Number(a[1]) - 1] + '–' + tglSingkat_(sampai);
+    return tglSingkat_(mulai) + '–' + tglSingkat_(sampai);
+  }
+  function escHtml_(s) {
+    /* Istilah tampil ke pengguna: SIM-RS (internal tetap nama lama). */
+    return String(s == null ? '' : s).replace(/\bAFYA\b/g, 'SIM-RS')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
 
-  /* ---------------- Muat jadwal AFYA ---------------- */
+  /* ---------------- Muat jadwal AFYA ----------------
+   * INTERIM 12 JAM (keputusan pengguna 14 Des 2026): sumber utama adalah
+   * file statis jadwal-afya-data.json hasil transformasi offline ekspor
+   * AFYA (lihat katalog-afya-sync/transform-offline.js + RUNBOOK), karena
+   * backend Apps Script belum terpasang. Bila file statis gagal dimuat,
+   * fallback ke backend (action=getJadwalAfya) seperti sebelumnya.
+   * Booking tidak berubah: tetap via WhatsApp. */
+  function terapkanDataJadwal_(data) {
+    // PENGAMAN GANDA (aturan FINAL 6 Des 2026): saring baris Dokter
+    // Umum & Fisioterapis di sisi web juga — jadwal mereka tidak
+    // boleh dirender sama sekali, termasuk status jadwalnya.
+    var hiddenKey = {};
+    (data.doctors || []).forEach(function (d) {
+      if (tersembunyiDokter_(d)) hiddenKey[d.name + '|' + (d.clinic || '')] = true;
+    });
+    if (data.doctors) data.doctors = data.doctors.filter(function (d) { return !tersembunyiDokter_(d); });
+    if (data.statuses) {
+      data.statuses = data.statuses.filter(function (s) {
+        return !hiddenKey[s.doctorName + '|' + (s.clinic || '')];
+      });
+    }
+    if (data.notifications) {
+      data.notifications = data.notifications.filter(function (n) {
+        return !hiddenKey[n.doctorName + '|' + (n.clinic || '')];
+      });
+    }
+    window.AFYA_JADWAL = data;
+    window.AFYA_NOTIFICATIONS = data.notifications || [];
+    document.dispatchEvent(new CustomEvent('afya-jadwal-ready', { detail: data }));
+    return data;
+  }
+
+  function muatJadwalStatis_() {
+    return fetch('jadwal-afya-data.json?_ts=' + Date.now(), { cache: 'no-store' })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+      .then(function (j) {
+        var data = j && j.success ? j.data : j;
+        if (!data || !Array.isArray(data.doctors) || !data.doctors.length) throw new Error('data statis kosong');
+        return terapkanDataJadwal_(data);
+      });
+  }
+
   function muatJadwalAfya() {
+    return muatJadwalStatis_().catch(function () { return muatJadwalBackend_(); })
+      .then(function (data) {
+        // Gagal total (statis + backend): beri tahu web agar keterangan
+        // "Jadwal diperbarui" jujur, bukan tanggal lama/palsu.
+        if (!data) document.dispatchEvent(new CustomEvent('afya-jadwal-gagal'));
+        return data;
+      });
+  }
+
+  function muatJadwalBackend_() {
     if (!AFYA_CFG.apiUrl) return Promise.resolve(null);
     var url = AFYA_CFG.apiUrl + (AFYA_CFG.apiUrl.indexOf('?') >= 0 ? '&' : '?') +
       'action=getJadwalAfya&branch=' + encodeURIComponent(AFYA_CFG.branch) +
@@ -214,92 +295,250 @@
       // yang basi tersaji dari cache HP pasien.
       '&_ts=' + Date.now();
     return fetch(url, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
-      if (j && j.success) {
-        // PENGAMAN GANDA (aturan FINAL 6 Des 2026): saring baris Dokter
-        // Umum & Fisioterapis di sisi web juga — jadwal mereka tidak
-        // boleh dirender sama sekali, termasuk status jadwalnya.
-        var data = j.data || {};
-        var hiddenKey = {};
-        (data.doctors || []).forEach(function (d) {
-          if (tersembunyiDokter_(d)) hiddenKey[d.name + '|' + (d.clinic || '')] = true;
-        });
-        if (data.doctors) data.doctors = data.doctors.filter(function (d) { return !tersembunyiDokter_(d); });
-        if (data.statuses) {
-          data.statuses = data.statuses.filter(function (s) {
-            return !hiddenKey[s.doctorName + '|' + (s.clinic || '')];
-          });
-        }
-        window.AFYA_JADWAL = data;
-        document.dispatchEvent(new CustomEvent('afya-jadwal-ready', { detail: data }));
-      }
+      if (j && j.success) terapkanDataJadwal_(j.data || {});
       return window.AFYA_JADWAL;
     }).catch(function () { return null; });
   }
   window.muatJadwalAfya = muatJadwalAfya;
 
-  /** Status dokter pada satu tanggal (default hari ini). Null = tidak ada status khusus. */
+  /** Status dokter pada satu tanggal (default hari ini). Null = tidak ada
+   *  status khusus. Klinik PERSIS nama+klinik (grup kartu AFYA verbatim);
+   *  tanpa klinik, status klinik mana pun dokter itu dipakai. */
   function statusPada_(doctorName, clinic, ymd) {
     if (!window.AFYA_JADWAL || !window.AFYA_JADWAL.statuses) return null;
     var target = ymd || ymd_(new Date());
     var ketemu = null;
     window.AFYA_JADWAL.statuses.forEach(function (s) {
-      if (s.doctorName === doctorName && (!clinic || s.clinic === clinic) && s.date === target) ketemu = s;
+      /* Rentang berlakuMulai..berlakuSampai di-expand: tanggal di tengah
+         rentang tetap kena status, bukan hanya field date. */
+      var mulai = s.berlakuMulai || s.date, sampai = s.berlakuSampai || s.date;
+      if (s.doctorName !== doctorName || target < mulai || target > sampai) return;
+      if (clinic && s.clinic !== clinic) return;
+      /* TIDAK_PRAKTEK menang atas BERUBAH_SEMENTARA pada tanggal sama. */
+      if (!ketemu || s.status === 'TIDAK_PRAKTEK') ketemu = s;
     });
     return ketemu;
   }
-  function statusHariIni_(doctorName, clinic) { return statusPada_(doctorName, clinic, ymd_(new Date())); }
 
   /**
-   * Hasilkan badge status (string HTML) untuk kartu dokter.
-   * doctor = objek kartu {name, clinic?}.
-   *  - Merah  : Tidak Praktek s/d {berlakuSampai}
-   *  - Kuning : Berubah Sementara s/d {berlakuSampai}
-   *  - Hijau  : Praktek (jadwal normal)
+   * Rentang status satu dokter yang belum lewat (berlakuSampai >= hari
+   * ini), terurut tanggal. Status per tanggal dengan berlakuMulai/
+   * berlakuSampai sama = SATU rentang; rentang sejenis yang bersebelahan
+   * (sampai+1 hari = mulai berikutnya) digabung. Keterangan yang dipakai
+   * adalah milik segmen terakhir (memuat tanggal kembali praktek).
+   * Klinik persis bila diberikan; tanpa klinik, duplikat antar-klinik
+   * (rentang+status sama) digabung satu.
    */
+  function rentangStatusDokter_(doctorName, clinic) {
+    if (!window.AFYA_JADWAL || !window.AFYA_JADWAL.statuses) return [];
+    var hariIni = ymd_(new Date()), terlihat = {}, segmen = [];
+    window.AFYA_JADWAL.statuses
+      .filter(function (s) {
+        return s.doctorName === doctorName && (!clinic || s.clinic === clinic) &&
+          (s.berlakuSampai || s.date) >= hariIni;
+      })
+      .forEach(function (s) {
+        var mulai = s.berlakuMulai || s.date, sampai = s.berlakuSampai || s.date;
+        var kunci = s.status + '|' + mulai + '|' + sampai + (clinic ? '' : '|' + (s.keterangan || ''));
+        if (terlihat[kunci]) return;
+        terlihat[kunci] = true;
+        segmen.push({ status: s.status, mulai: mulai, sampai: sampai, keterangan: s.keterangan || '' });
+      });
+    segmen.sort(function (a, b) {
+      return a.mulai < b.mulai ? -1 : a.mulai > b.mulai ? 1
+        : a.sampai < b.sampai ? -1 : a.sampai > b.sampai ? 1 : 0;
+    });
+    var hasil = [];
+    segmen.forEach(function (s) {
+      var akhir = hasil[hasil.length - 1];
+      if (akhir && akhir.status === s.status && s.mulai <= tambahHari_(akhir.sampai, 1)) {
+        if (s.sampai > akhir.sampai) { akhir.sampai = s.sampai; akhir.keterangan = s.keterangan; }
+      } else {
+        hasil.push({ status: s.status, mulai: s.mulai, sampai: s.sampai, keterangan: s.keterangan });
+      }
+    });
+    return hasil;
+  }
+  window.rentangStatusDokter_ = rentangStatusDokter_;
+
+  /** Semua status khusus satu dokter yang masih berlaku, tergrup per rentang. */
+  function daftarStatusDokter_(doctorName, clinic) {
+    return rentangStatusDokter_(doctorName, clinic || '');
+  }
+  window.daftarStatusDokter_ = daftarStatusDokter_;
+
+  /* Catatan kartu tidak-praktek dari keterangan, pola pengguna:
+     "Mulai praktek lagi Senin, 21 Desember 2026." atau jujur
+     "Jadwal praktek berikutnya belum tersedia." Tanggal kembali
+     TIDAK PERNAH dikarang dari akhir rentang. */
+  function noteKembali_(r) {
+    var ket = String(r.keterangan || '');
+    var m = /mulai praktek lagi\s+([^.]+)\.?/i.exec(ket);
+    if (m) return 'Mulai praktek lagi ' + m[1].trim() + '.';
+    if (/jadwal praktek berikutnya belum tersedia/i.test(ket))
+      return 'Jadwal praktek berikutnya belum tersedia.';
+    var lama = /kembali praktek\s+([^.]+)\.?/i.exec(ket);
+    if (lama) return 'Mulai praktek lagi ' + lama[1].trim() + '.';
+    return '';
+  }
+  /* "Jam praktek 08.00–12.00, normal 08.00–15.30." dari keterangan;
+     fallback keterangan dipersingkat satu baris. */
+  function noteJam_(r) {
+    var ket = String(r.keterangan || '');
+    var m = /jam praktek\s*(\d{1,2}[.:]\d{2})\s*[-–]\s*(\d{1,2}[.:]\d{2})/i.exec(ket);
+    if (m) {
+      var jam = function (x) { return x.replace(':', '.'); };
+      var normal = /jadwal normal\s*(\d{1,2}[.:]\d{2})\s*[-–]\s*(\d{1,2}[.:]\d{2})/i.exec(ket);
+      return 'Jam praktek ' + jam(m[1]) + '–' + jam(m[2]) +
+        (normal ? ', normal ' + jam(normal[1]) + '–' + jam(normal[2]) : '') + '.';
+    }
+    var singkat = ket.split(/\.\s/)[0].trim();
+    if (singkat.length > 90) singkat = singkat.slice(0, 87).trim() + '…';
+    return singkat ? singkat + (/\.$/.test(singkat) ? '' : '.') : '';
+  }
+  /** Jam berubah sementara dari keterangan ("08.00–12.00") atau ''. */
+  function jamBerubah_(keterangan) {
+    var m = /jam praktek\s*(\d{1,2}[.:]\d{2})\s*[-–]\s*(\d{1,2}[.:]\d{2})/i.exec(String(keterangan || ''));
+    return m ? m[1].replace(':', '.') + '–' + m[2].replace(':', '.') : '';
+  }
+  window.jamBerubah_ = jamBerubah_;
+
+  function badgeStatus_(kelas, teks) {
+    return '<span class="afya-badge ' + kelas + '">' + escHtml_(teks) + '</span>';
+  }
+  function noteStatus_(teks) {
+    return teks ? '<div class="afya-note">' + escHtml_(teks) + '</div>' : '';
+  }
+  /* Judul ringkas satu rentang. Berlangsung multi-hari: "s/d {sampai}";
+     mendatang: tanggal / rentang tanggal. */
+  function judulRentang_(r, hariIni) {
+    var nama = r.status === 'TIDAK_PRAKTEK' ? 'Tidak Praktek' : 'Berubah Sementara';
+    if (r.mulai === r.sampai) return nama + ' ' + tglSingkat_(r.mulai);
+    if (r.mulai <= hariIni) return nama + ' s/d ' + tglSingkat_(r.sampai);
+    return nama + ' ' + rentangTgl_(r.mulai, r.sampai);
+  }
+  function kelasRentang_(r) {
+    return r.status === 'TIDAK_PRAKTEK' ? 'afya-badge-libur' : 'afya-badge-berubah';
+  }
+  /* Note satu rentang: berubah = jam; tidak praktek = mulai praktek
+     lagi / belum tersedia (satu baris, termasuk rentang satu hari). */
+  function noteRentang_(r, untukDetail) {
+    if (r.status === 'BERUBAH_SEMENTARA') return noteJam_(r);
+    return noteKembali_(r);
+  }
+
+  /** Perubahan PERMANEN satu dokter dari data sinkron terakhir. */
+  function perubahanPermanen_(doctorName, clinic) {
+    if (!window.AFYA_JADWAL || !window.AFYA_JADWAL.changes) return [];
+    return window.AFYA_JADWAL.changes.filter(function (c) {
+      return c.doctorName === doctorName && (!clinic || c.clinic === clinic);
+    });
+  }
+  window.perubahanPermanen_ = perubahanPermanen_;
+
+  /* Keterangan permanen dipersingkat satu baris:
+     "Mulai 14 Desember 2026: kuota semua pasien 20 → 40." */
+  function notePermanen_(daftar) {
+    if (!daftar.length) return '';
+    var ket = String(daftar[0].keterangan || '');
+    var m = /mulai\s+([^:]+):\s*([^,]+?)(?:,|\.|$)/i.exec(ket);
+    var inti = m ? 'Mulai ' + m[1].trim() + ': ' + m[2].trim().replace(/\s*->\s*/g, ' → ')
+      : ket.split(/\.\s/)[0].trim();
+    if (inti.length > 90) inti = inti.slice(0, 87).trim() + '…';
+    return inti + (/\.$/.test(inti) ? '' : '.');
+  }
+
+  /**
+   * Status RINGKAS kartu dokter: HANYA status terdekat/berlangsung,
+   * satu badge + maksimal satu baris .afya-note. Status tanggal menang
+   * atas permanen (tidak ditumpuk). Tanpa status: badge "Praktek".
+   * renderStatusKartu_(doctor, tanggalYmd?) — bila tanggal diberikan
+   * (mode filter tanggal), badge sesuai tanggal itu persis kliniknya.
+   */
+  function renderStatusKartu_(doctor, tanggalYmd) {
+    if (!doctor || !window.AFYA_JADWAL) return '';
+    var clinic = doctor.clinic || '';
+    if (tanggalYmd) {
+      var s = statusPada_(doctor.name, clinic, tanggalYmd);
+      if (!s) return badgeStatus_('afya-badge-praktek', 'Praktek');
+      var rTgl = {
+        status: s.status, mulai: tanggalYmd, sampai: tanggalYmd,
+        keterangan: s.keterangan || ''
+      };
+      return badgeStatus_(kelasRentang_(rTgl), judulRentang_(rTgl, tanggalYmd)) +
+        noteStatus_(s.status === 'BERUBAH_SEMENTARA' ? noteJam_(rTgl) : '');
+    }
+    var hariIni = ymd_(new Date());
+    var rentang = rentangStatusDokter_(doctor.name, clinic);
+    if (rentang.length) {
+      var r = rentang[0];
+      return badgeStatus_(kelasRentang_(r), judulRentang_(r, hariIni)) +
+        noteStatus_(noteRentang_(r, false));
+    }
+    var permanen = perubahanPermanen_(doctor.name, clinic);
+    if (permanen.length) {
+      return badgeStatus_('afya-badge-permanen', 'Jadwal Berubah Permanen') +
+        noteStatus_(notePermanen_(permanen));
+    }
+    return badgeStatus_('afya-badge-praktek', 'Praktek');
+  }
+  window.renderStatusKartu_ = renderStatusKartu_;
+  function statusHariIni_(doctorName, clinic) { return statusPada_(doctorName, clinic, ymd_(new Date())); }
+
+  /** Badge status kartu (alias ringkas; tanpa badge kanal kedua). */
   function renderStatusBadge_(doctor) {
-    var s = doctor ? statusHariIni_(doctor.name, doctor.clinic || '') : null;
-    var dasar = 'display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;';
-    var badge;
-    if (s && s.status === 'TIDAK_PRAKTEK') {
-      badge = '<span class="afya-badge afya-badge-libur" style="' + dasar + 'background:#fde8e8;color:#9b1c1c;">' +
-        'Tidak Praktek s/d ' + tglSingkat_(s.berlakuSampai) + '</span>';
-    } else if (s && s.status === 'BERUBAH_SEMENTARA') {
-      badge = '<span class="afya-badge afya-badge-berubah" style="' + dasar + 'background:#fef3c7;color:#92400e;">' +
-        'Berubah Sementara s/d ' + tglSingkat_(s.berlakuSampai) + '</span>';
-    } else {
-      badge = '<span class="afya-badge afya-badge-praktek" style="' + dasar + 'background:#def7ec;color:#03543f;">Praktek</span>';
-    }
-    // Badge kanal (aturan 6 Des 2026): jadwal non-Padma diberi penanda
-    // bahwa bookingnya lewat Mobile JKN, bukan lewat website.
-    if (doctor && kanalDokter_(doctor) === 'MOBILE_JKN') {
-      badge += ' <span class="afya-badge afya-badge-jkn" style="' + dasar + 'background:#e0e7ff;color:#3730a3;">Booking via Mobile JKN</span>';
-    }
-    return badge;
+    return renderStatusKartu_(doctor);
   }
   window.renderStatusBadge_ = renderStatusBadge_;
   window.statusDokterPada_ = statusPada_;
 
+  /** "14 Desember 2026, 09.59 WITA" dari generatedAt ISO data sinkron. */
+  function formatWaktuSinkron_(iso) {
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d)) return String(iso);
+    try {
+      return new Intl.DateTimeFormat('id-ID', {
+        timeZone: 'Asia/Makassar', day: 'numeric', month: 'long', year: 'numeric',
+        hour: '2-digit', minute: '2-digit', hour12: false
+      }).replace(' pukul ', ', ') + ' WITA';
+    } catch (e) { return tglSingkat_(ymd_(d)); }
+  }
+  window.formatWaktuSinkron_ = formatWaktuSinkron_;
+
   /**
-   * Isi elemen #afya-status-detail (di dialog profil dokter) dengan daftar
-   * status khusus dokter tsb 14 hari ke depan + keterangannya. Panggil dari
-   * handler buka profil dokter: tampilkanStatusDokter(namaDokter).
+   * Isi #afya-status-detail (dialog profil dokter): daftar lengkap
+   * tergrup per rentang, urut tanggal, judul ringkas + note kembali/jam.
+   * tampilkanStatusDokter(namaDokter, klinik?) — klinik persis bila ada.
    */
-  function tampilkanStatusDokter(namaDokter) {
+  function tampilkanStatusDokter(namaDokter, klinik) {
     var box = document.getElementById('afya-status-detail');
     if (!box) return;
     if (!window.AFYA_JADWAL) { box.innerHTML = ''; return; }
-    var daftar = (window.AFYA_JADWAL.statuses || []).filter(function (s) { return s.doctorName === namaDokter; });
-    if (!daftar.length) {
-      box.innerHTML = '<div style="padding:8px 0;color:#03543f;">Jadwal normal — tidak ada perubahan / libur pada 14 hari ke depan.</div>';
+    var hariIni = ymd_(new Date());
+    var rentang = rentangStatusDokter_(namaDokter, klinik || '');
+    var permanen = perubahanPermanen_(namaDokter, klinik || '');
+    if (!rentang.length && !permanen.length) {
+      box.innerHTML = '<div class="afya-note">Jadwal normal — tidak ada libur/perubahan 14 hari ke depan.</div>';
       return;
     }
-    box.innerHTML = daftar.map(function (s) {
-      var warna = s.status === 'TIDAK_PRAKTEK' ? '#9b1c1c' : '#92400e';
-      var judul = s.status === 'TIDAK_PRAKTEK' ? 'Tidak Praktek' : 'Berubah Sementara';
-      return '<div style="padding:8px 0;border-bottom:1px solid #eee;">' +
-        '<strong style="color:' + warna + ';">' + judul + ' — ' + tglSingkat_(s.date) + '</strong><br>' +
-        '<span>' + String(s.keterangan || '').replace(/</g, '&lt;') + '</span></div>';
+    /* Detail memuat kalimat keterangan LENGKAP pola pengguna:
+       "Tidak praktek dari [tgl] s/d [tgl]. Mulai praktek lagi [Hari, tgl]."
+       (atau "... Jadwal praktek berikutnya belum tersedia."). */
+    var html = rentang.map(function (r) {
+      return '<div>' + badgeStatus_(kelasRentang_(r), judulRentang_(r, hariIni)) +
+        noteStatus_(r.keterangan || noteRentang_(r, true)) + '</div>';
     }).join('');
+    if (permanen.length) {
+      var terlihat = {}, unik = [];
+      permanen.forEach(function (c) {
+        var kunci = String(c.keterangan || '');
+        if (kunci && !terlihat[kunci]) { terlihat[kunci] = true; unik.push(c); }
+      });
+      html += '<div>' + badgeStatus_('afya-badge-permanen', 'Jadwal Berubah Permanen') +
+        unik.map(function (c) { return noteStatus_(notePermanen_([c])); }).join('') + '</div>';
+    }
+    box.innerHTML = html;
   }
   window.tampilkanStatusDokter = tampilkanStatusDokter;
 
@@ -363,7 +602,7 @@
       trackEvent('booking_perlu_verifikasi', f.dokter || '', {});
       return Promise.resolve({
         tercatat: false, perluVerifikasi: true,
-        error: 'Verifikasi data Anda dulu lewat form "Cek Data Saya" dan tekan "Ya, ini data saya" — setelah itu tombol booking aktif.'
+        error: 'Booking diteruskan ke WhatsApp petugas; petugas memeriksa data Anda sebelum memproses.'
       });
     }
     trackEvent('booking_submit', f.dokter || '', { tanggalRencana: f.tanggalRencana || '', penjaminan: f.penjaminan || '' });
@@ -494,7 +733,7 @@
       var box = document.getElementById('afya-verif-detail');
       if (box) box.innerHTML = html;
     },
-    _esc: function (s) { return String(s == null ? '' : s).replace(/</g, '&lt;'); },
+    _esc: function (s) { return String(s == null ? '' : s).replace(/\bAFYA\b/g, 'SIM-RS').replace(/</g, '&lt;'); },
 
     /** Langkah 1-2: kirim permintaan verifikasi, lalu mulai polling. */
     cekDataSaya: function (kunciMentah) {
@@ -502,14 +741,14 @@
       var v = validasiKunciWeb_(kunciMentah || this._bacaForm());
       if (!v.ok) {
         this.status = '';
-        this._tampil('<div style="padding:8px 0;color:#9b1c1c;">' + this._esc(v.error) + '</div>');
+        this._tampil('<div style="padding:8px 0;color:var(--red-ink,#9b1c1c);">' + this._esc(v.error) + '</div>');
         return Promise.resolve({ ok: false, error: v.error });
       }
       if (!AFYA_CFG.apiUrl) return Promise.resolve({ ok: false, error: 'API_URL belum terkonfigurasi.' });
       this._hentiPolling();
       this.status = 'PENDING';
       this.hasilMasked = null;
-      this._tampil('<div style="padding:8px 0;color:#374151;">Data Anda sedang dicari di data RS… ' +
+      this._tampil('<div style="padding:8px 0;color:var(--ink-2,#374151);">Data Anda sedang dicari di data RS… ' +
         'Proses ini berjalan berkala, hasil biasanya muncul dalam 1–2 menit. Mohon jangan tutup halaman ini.</div>');
       return fetch(AFYA_CFG.apiUrl, {
         method: 'POST',
@@ -529,7 +768,7 @@
         }
         self.status = '';
         var err = (j && j.error) || 'Permintaan verifikasi ditolak backend.';
-        self._tampil('<div style="padding:8px 0;color:#9b1c1c;">' + self._esc(err) + '</div>');
+        self._tampil('<div style="padding:8px 0;color:var(--red-ink,#9b1c1c);">' + self._esc(err) + '</div>');
         return { ok: false, error: err };
       }).catch(function (e) {
         self.status = '';
@@ -556,7 +795,7 @@
             }
             if (st === 'TIDAK_DITEMUKAN' || st === 'TIDAK_COCOK') {
               self.status = st;
-              self._tampil('<div style="padding:8px 0;color:#9b1c1c;">' +
+              self._tampil('<div style="padding:8px 0;color:var(--red-ink,#9b1c1c);">' +
                 (st === 'TIDAK_DITEMUKAN'
                   ? 'Data tidak ditemukan. Periksa kembali isian Anda, atau hubungi petugas — bila belum pernah terdaftar, pendaftaran pertama dilakukan lewat petugas.'
                   : 'Data yang ditemukan tidak cocok dengan kombinasi data yang Anda isi. Periksa kembali isian Anda atau hubungi petugas.') +
@@ -571,7 +810,7 @@
     _lanjutAtauTimeout: function () {
       if (this._pollHabis >= 24) {
         this.status = 'TIMEOUT';
-        this._tampil('<div style="padding:8px 0;color:#92400e;">Pencarian belum selesai dalam 2 menit. ' +
+        this._tampil('<div style="padding:8px 0;color:var(--amber-ink,#92400e);">Pencarian belum selesai dalam 2 menit. ' +
           'Sistem RS memeriksa secara berkala — silakan coba lagi sebentar, atau lanjutkan booking lewat WhatsApp petugas ' +
           '(booking Anda akan diverifikasi petugas sebelum diproses).</div>');
         return;
@@ -586,14 +825,14 @@
     _tampilHasil: function () {
       var m = this.hasilMasked || {};
       this._tampil(
-        '<div style="padding:10px;border:1px solid #d1d5db;border-radius:8px;">' +
+        '<div style="padding:10px;border:1px solid var(--stroke-strong,#d1d5db);border-radius:8px;">' +
         '<div style="font-weight:600;margin-bottom:6px;">Kami menemukan data berikut:</div>' +
         '<div>Nama: <strong>' + this._esc(m.namaMasked || '-') + '</strong></div>' +
         '<div>No. Rekam Medis: <strong>' + this._esc(m.noRmMasked || '-') + '</strong></div>' +
         (m.tglLahirMasked ? '<div>Tahun lahir: <strong>' + this._esc(m.tglLahirMasked) + '</strong></div>' : '') +
         '<div style="margin-top:10px;">' +
         '<button type="button" onclick="AFYA_VERIF.konfirmasi(true)" style="margin-right:8px;padding:8px 14px;border-radius:6px;background:#047857;color:#fff;border:0;cursor:pointer;">Ya, ini data saya</button>' +
-        '<button type="button" onclick="AFYA_VERIF.konfirmasi(false)" style="padding:8px 14px;border-radius:6px;background:#f3f4f6;color:#374151;border:1px solid #d1d5db;cursor:pointer;">Bukan data saya</button>' +
+        '<button type="button" onclick="AFYA_VERIF.konfirmasi(false)" style="padding:8px 14px;border-radius:6px;background:var(--surface-2,#f3f4f6);color:var(--ink-2,#374151);border:1px solid var(--stroke-strong,#d1d5db);cursor:pointer;">Bukan data saya</button>' +
         '</div></div>');
     },
 
@@ -613,10 +852,10 @@
           self.status = String(j.data.status || (setuju ? 'KONFIRMASI' : 'DITOLAK_PASIEN'));
           if (setuju) {
             self.nikTerkonfirmasi = self._nikKunci || '';
-            self._tampil('<div style="padding:8px 0;color:#03543f;">Terima kasih, data Anda terkonfirmasi. ' +
+            self._tampil('<div style="padding:8px 0;color:var(--green-deep,#03543f);">Terima kasih, data Anda terkonfirmasi. ' +
               'Silakan lanjutkan booking — appointment hanya akan dibuat untuk data yang sudah Anda konfirmasi ini.</div>');
           } else {
-            self._tampil('<div style="padding:8px 0;color:#9b1c1c;">Baik, data tersebut tidak kami pakai. ' +
+            self._tampil('<div style="padding:8px 0;color:var(--red-ink,#9b1c1c);">Baik, data tersebut tidak kami pakai. ' +
               'Periksa kembali isian Anda atau hubungi petugas untuk dibantu.</div>');
           }
           return { ok: true, status: self.status };
@@ -637,18 +876,18 @@
       var box = document.getElementById(containerId);
       if (!box) return;
       var gaya = 'display:block;margin:6px 0;';
-      var inp = 'width:100%;padding:8px;border:1px solid #d1d5db;border-radius:6px;';
+      var inp = 'width:100%;padding:8px;border:1px solid var(--stroke-strong,#d1d5db);border-radius:6px;';
       box.innerHTML =
-        '<div style="border:1px solid #e5e7eb;border-radius:8px;padding:12px;">' +
-        '<div style="font-weight:700;margin-bottom:4px;">Cek Data Saya</div>' +
-        '<div style="font-size:13px;color:#4b5563;margin-bottom:8px;">Sebelum booking, pastikan data Anda sudah terdaftar. ' +
+        '<div style="border:1px solid var(--stroke,#e5e7eb);border-radius:8px;padding:12px;">' +
+        '<div style="font-weight:700;margin-bottom:4px;">Verifikasi Data</div>' +
+        '<div style="font-size:13px;color:var(--ink-3,#4b5563);margin-bottom:8px;">Sebelum booking, pastikan data Anda sudah terdaftar. ' +
         'Isi minimal <strong>dua</strong> data: NIK / No. Rekam Medis + tanggal lahir / no. HP / nama.</div>' +
         '<label style="' + gaya + '">NIK (sesuai KTP)<input id="afya-verif-nik" inputmode="numeric" maxlength="16" style="' + inp + '" placeholder="16 digit NIK"></label>' +
         '<label style="' + gaya + '">No. Rekam Medis<input id="afya-verif-norm" style="' + inp + '" placeholder="Bila ingat nomor rekam medis Anda"></label>' +
         '<label style="' + gaya + '">Nama lengkap<input id="afya-verif-nama" style="' + inp + '" placeholder="Sesuai KTP"></label>' +
         '<label style="' + gaya + '">Tanggal lahir<input id="afya-verif-tgllahir" type="date" style="' + inp + '"></label>' +
         '<label style="' + gaya + '">No. HP / WhatsApp<input id="afya-verif-nohp" inputmode="tel" style="' + inp + '" placeholder="08xxxxxxxxxx"></label>' +
-        '<button type="button" onclick="AFYA_VERIF.cekDataSaya()" style="margin-top:8px;padding:9px 16px;border-radius:6px;background:#1d4ed8;color:#fff;border:0;cursor:pointer;">Cek Data Saya</button>' +
+        '<button type="button" onclick="AFYA_VERIF.cekDataSaya()" style="margin-top:8px;padding:9px 16px;border-radius:6px;background:#1d4ed8;color:#fff;border:0;cursor:pointer;">Periksa Data</button>' +
         '<div id="afya-verif-detail" style="margin-top:10px;"></div>' +
         '</div>';
     }
