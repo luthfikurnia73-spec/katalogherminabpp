@@ -71,11 +71,9 @@ header.topbar{position:sticky;top:0;z-index:40;margin:0 -16px;display:flex;align
 
   .topbar .tt span{font-size:11px}
 
-  .pill-proto{display:none}
 
 }
 
-.pill-proto{flex:none;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--green-deep);background:var(--green-soft);border:1px solid rgba(10,122,75,.22);padding:6px 10px;border-radius:999px}
 
 .icon-btn{position:relative;width:42px;height:42px;flex:none;border-radius:10px;display:grid;place-items:center;background:var(--surface);border:1px solid var(--stroke);color:var(--ink-2);transition:transform var(--dur-press) var(--ease-press)}
 
@@ -501,13 +499,9 @@ nav.tabbar button.on{color:var(--tabon-ink);background:var(--tabon-bg);box-shado
 
 button{font-family:var(--font)}
 
-/* Banner demo */
 
-.demo-banner{position:relative;display:flex;gap:10px;align-items:flex-start;background:linear-gradient(135deg,#0b7a4a,#065c38);color:#fff;border-radius:12px;padding:12px 14px;margin:12px 0 4px;font-size:12.5px;line-height:1.5;box-shadow:var(--shadow)}
 
-.demo-banner button{margin-left:auto;flex:none;background:rgba(255,255,255,.18);border:0;color:#fff;width:26px;height:26px;border-radius:50%;cursor:pointer;font-size:12px}
 
-.demo-banner.hide{display:none}
 
 /* Grid dinamis */
 
@@ -894,9 +888,7 @@ html.hm-switching nav.tabbar button{transition:none!important}
 
 .icon-btn::after{content:"";position:absolute;inset:-3px}
 
-.demo-banner button{position:relative}
 
-.demo-banner button::after{content:"";position:absolute;inset:0 -9px}
 
 table.admin .acts button{position:relative}
 
@@ -935,7 +927,6 @@ h2.sec a{display:inline-flex;align-items:center;min-height:44px;padding:0 4px;ma
 
 .skin-opt:active{transform:scale(.99)}
 
-.demo-banner button:active{transform:scale(.9)}
 
 a:active{opacity:.75}
 
@@ -1257,12 +1248,9 @@ nav.tabbar button{flex:1 1 0;min-width:0;white-space:normal;line-height:1.25;tex
   .mark img{height:38px}
   .topbar .tt b{font-size:14px}
   .topbar .tt span{font-size:11px}
-  .pill-proto{font-size:9.5px;padding:4px 7px;letter-spacing:.02em}
   .skin-btn{padding:0 9px}
   .skin-btn span{display:none}
 }
-.demo-banner{border-radius:14px;align-items:center;padding:12px 14px;margin:var(--sp-3) 0 var(--sp-1)}
-.demo-banner span{min-width:0;overflow-wrap:anywhere}
 .spgdt span{min-width:0}
 .spgdt b,.spgdt small{overflow-wrap:anywhere;line-height:1.35}
 
@@ -1373,7 +1361,6 @@ html[data-theme='gelap']{--green:#35e39a;--green-deep:#8ff5c3;--green-soft:rgba(
   --accent:#35e39a;--accent-deep:#8ff5c3;--accent-soft:rgba(53,227,154,.16);--tabon-ink:#8ff5c3;--tabon-bg:rgba(53,227,154,.18)}
 html[data-theme='gelap'] body{background:radial-gradient(760px 460px at 0% -10%,rgba(0,180,105,.20),transparent 58%),radial-gradient(680px 420px at 110% 0%,rgba(255,214,10,.10),transparent 55%),#000}
 .card,.panel-card,details.faq,.quick button,.chart-wrap,.skin-opt,.skel-card,.wa-card,.emg-card,.pwa-prompt,.notif-panel{border-radius:var(--radius)}
-.sheet{border-radius:30px 30px 0 0}.toast,.demo-banner,.searchbar,.updated-line{border-radius:18px}
 .btn{border-radius:16px}.chip{border-radius:999px}.icon-btn,.skin-btn{border-radius:15px}
 .util button,.util a{border-radius:15px}.field input,.field select,.field textarea{border-radius:16px}
 .map-frame,.amb-map{border-radius:24px}.quick button{border-radius:20px}.quick .ic{border-radius:17px}
@@ -1510,14 +1497,7 @@ html[data-theme='gelap'] .paket-head .tag{color:#17260f}
   </head>
   <body>
         <div class="app">
-      <!-- Banner demo (tampilan saja, bisa ditutup) -->
-      <div class="demo-banner" id="demoBanner">
-        <span><b>SITUS DEMO</b> — tampilan baru sedang diuji. Data dan fitur sama dengan situs utama.</span>
-        <button type="button" id="demoBannerClose" aria-label="Tutup banner demo">✕</button>
-      </div>
-
-
-      <!-- ================= SPGDT BAR ================= -->
+<!-- ================= SPGDT BAR ================= -->
       <button type="button" class="spgdt" id="spgdtBar">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.13.96.36 1.9.7 2.8a2 2 0 0 1-.45 2.1L8.1 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.45c.9.34 1.84.57 2.8.7A2 2 0 0 1 22 16.9Z"/></svg>
         <span><b id="spgdtText">IGD &amp; Layanan SPGDT 24 Jam</b><small id="spgdtSub">Ambulans &amp; gawat darurat — ketuk untuk WhatsApp</small></span>
@@ -1533,7 +1513,6 @@ html[data-theme='gelap'] .paket-head .tag{color:#17260f}
           <b>Katalog RS Hermina Balikpapan</b>
           <span>Jadwal dokter · Paket · Booking Padma</span>
         </div>
-        <span class="pill-proto">Situs Demo</span>
         <button type="button" class="icon-btn" id="bellBtn" aria-label="Pemberitahuan" aria-haspopup="true" aria-expanded="false" aria-controls="notifPanel">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>
           <span class="bell-n hidden" id="bellN">0</span>
@@ -2176,7 +2155,7 @@ html[data-theme='gelap'] .paket-head .tag{color:#17260f}
 
     
   
-    <script>/* Halaman awal + banner demo dipasang sedini mungkin (sebelum app.js defer)
+    <script>/* Halaman awal dipasang sedini mungkin (sebelum app.js defer)
        agar tidak ada kedip halaman kosong/banner yang sudah ditutup. */
     try{var p=(location.hash.match(/^#\/([\w-]+)/)||[])[1];
     var dl=(location.hash.match(/^#(dr|paket|promo|mcu)=/)||[])[1];
@@ -2186,7 +2165,6 @@ html[data-theme='gelap'] .paket-head .tag{color:#17260f}
     var el=document.getElementById('page-'+p);if(el)el.classList.add('active');
     document.querySelectorAll('nav.tabbar [data-go]').forEach(function(b){
       if(b.getAttribute('data-go')===p){b.classList.add('on');b.setAttribute('aria-current','page')}});
-    if(localStorage.getItem('demo_banner_closed'))document.getElementById('demoBanner').classList.add('hide');
     }catch(e){}</script>
   </body>
 </html>

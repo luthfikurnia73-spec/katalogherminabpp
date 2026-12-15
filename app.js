@@ -1,6 +1,6 @@
 'use strict';
 /* ============================================================
-   KATALOG RS HERMINA BALIKPAPAN — DEMO v2 (tampilan prototipe iOS + desktop)
+   KATALOG RS HERMINA BALIKPAPAN — situs live permanen
    Logika meniru persis situs live: endpoint & aksi Apps Script yang sama,
    format pesan WhatsApp yang sama, alur admin yang sama.
    ============================================================ */
@@ -2198,9 +2198,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const temaMenuEarly = $('temaMenuBtn');
   if (temaMenuEarly) temaMenuEarly.addEventListener('click', () => openSheet('sheetTema'));
   document.querySelectorAll('[data-theme-opt]').forEach(b => b.addEventListener('click', () => { applyTheme(b.dataset.themeOpt); closeSheets(); }));
-  /* banner demo */
-  try { if (localStorage.getItem('demo_banner_closed')) $('demoBanner').classList.add('hide'); } catch (e) {}
-  $('demoBannerClose').addEventListener('click', () => { $('demoBanner').classList.add('hide'); try { localStorage.setItem('demo_banner_closed', '1'); } catch (e) {} });
   /* navigasi */
   document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => go(b.dataset.go, b.dataset.anchor)));
   window.addEventListener('hashchange', routeFromHash);
