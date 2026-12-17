@@ -1,5 +1,5 @@
 /* Service worker RS Hermina Balikpapan: cepat (cache), tetap jalan saat sinyal lemah, notifikasi. Naikkan V bila mengganti file. */
-const V='hm-v35',SHELL=['./','app.js','jadwal-afya.js','icon-192.png','icon-512.png','icon-maskable-512.png','apple-touch-icon.png','manifest.webmanifest','jadwal-afya-data.json','jadwal-engine.js'];
+const V='hm-v37',SHELL=['./','app.js','jadwal-afya.js','icon-192.png','icon-512.png','icon-maskable-512.png','apple-touch-icon.png','manifest.webmanifest','jadwal-afya-data.json','jadwal-engine.js'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(V).then(c=>c.addAll(SHELL)).then(()=>self.skipWaiting()));});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!==V).map(x=>caches.delete(x)))).then(()=>self.clients.claim()));});
 function nf(r,ms,fb,fbErr){return new Promise(res=>{let done=false;const ok=x=>{if(!done){done=true;res(x);}};

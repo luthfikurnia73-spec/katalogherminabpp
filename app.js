@@ -1665,16 +1665,24 @@ function routeFromHash() {
   showPage(page, m && m[2] ? m[2] : undefined);
 }
 
-/* ---------- Tema tampilan: Mode Terang / Mode Gelap (Fluent) ----------
-   Keputusan pengguna 13 Des 2026: tema musiman/budaya dibuang, tersisa
-   terang | gelap. Pilihan tersimpan di localStorage 'hm_theme2'.
-   Migrasi nilai lama: natal/minang/dayak/jawa -> terang, tahunbaru -> gelap;
+/* ---------- Tema tampilan: Terang / Gelap / Natal / Tahun Baru ----------
+   Natal & Tahun Baru ditambah 17 Des 2026 atas perintah pengguna (demo dulu).
+   Pilihan tersimpan di localStorage 'hm_theme2'; default tetap terang/gelap.
+   Migrasi nilai lama: minang/dayak/jawa -> terang; natal/tahunbaru kini sah;
    kunci lama hm_skin/hm_theme dipetakan sama; tanpa kunci mengikuti
    prefers-color-scheme. Logika yang sama berjalan di skrip head index.html. */
-const THEME_META = { 'terang': '#f4f8f5', 'gelap': '#000000' }; /* gelap AMOLED */
-const THEME_NAMES = ['terang', 'gelap'];
-const THEME_MIGRATE = { 'natal': 'terang', 'minang': 'terang', 'dayak': 'terang', 'jawa': 'terang', 'tahunbaru': 'gelap' };
-const SKIN_MIGRATE = { 'natal': 'terang', 'tahun-baru': 'gelap', 'minangkabau': 'terang', 'dayak': 'terang' };
+const THEME_META = { 'terang': '#f4f8f5', 'gelap': '#000000', 'natal': '#0d4d2e', 'tahunbaru': '#1b1035' }; /* gelap AMOLED */
+const THEME_NAMES = ['terang', 'gelap', 'natal', 'tahunbaru'];
+/* Favicon khusus per tema (identik hm-v17): SVG didefinisikan di skrip head. */
+const FAVICON_DEFAULT = 'icon-192.png';
+const FAVICONS = {};
+Object.keys(window.__hmFav || {}).forEach(k => { FAVICONS[k] = 'data:image/svg+xml,' + encodeURIComponent(window.__hmFav[k]); });
+const THEME_BANNERS = {
+  'natal': '<b>Selamat Natal &amp; Tahun Baru</b> — RS Hermina Balikpapan siap melayani Anda. Damai dan sukacita menyertai Anda dan keluarga.',
+  'tahunbaru': '<b>Selamat Tahun Baru!</b> RS Hermina Balikpapan siap melayani Anda. Semoga tahun ini membawa kesehatan untuk Anda dan keluarga.'
+};
+const THEME_MIGRATE = { 'minang': 'terang', 'dayak': 'terang', 'jawa': 'terang' };
+const SKIN_MIGRATE = { 'natal': 'natal', 'tahun-baru': 'tahunbaru', 'minangkabau': 'terang', 'dayak': 'terang' };
 function resolveTheme() {
   let v = null;
   try {
@@ -1699,6 +1707,15 @@ function renderThemeUI() {
     b.classList.toggle('on', on);
     b.setAttribute('aria-checked', on ? 'true' : 'false');
   });
+  const bn = $('skinBanner');
+  if (bn) {
+    let dismissed = '';
+    try { dismissed = localStorage.getItem('hm_theme_banner') || ''; } catch (e) {}
+    if (THEME_BANNERS[t] && dismissed !== t) {
+      $('skinBannerText').innerHTML = THEME_BANNERS[t];
+      bn.hidden = false;
+    } else bn.hidden = true;
+  }
 }
 function applyTheme(name, save) {
   if (!THEME_NAMES.includes(name)) name = 'terang';
@@ -1708,6 +1725,8 @@ function applyTheme(name, save) {
     document.documentElement.setAttribute('data-theme', name);
     const mt = document.querySelector('meta[name=theme-color]');
     if (mt) mt.content = THEME_META[name];
+    const fav = document.getElementById('faviconLink');
+    if (fav) fav.href = FAVICONS[name] || FAVICON_DEFAULT;
     if (save !== false) { try { localStorage.setItem('hm_theme2', name); } catch (e) {} }
     renderThemeUI();
   };
@@ -2197,6 +2216,7 @@ document.addEventListener('DOMContentLoaded', () => {
   if (temaBtnEarly) temaBtnEarly.addEventListener('click', () => openSheet('sheetTema'));
   const temaMenuEarly = $('temaMenuBtn');
   if (temaMenuEarly) temaMenuEarly.addEventListener('click', () => openSheet('sheetTema'));
+  const sbc = $('skinBannerClose'); if (sbc) sbc.addEventListener('click', () => { $('skinBanner').hidden = true; try { localStorage.setItem('hm_theme_banner', currentTheme()); } catch (e) {} });
   document.querySelectorAll('[data-theme-opt]').forEach(b => b.addEventListener('click', () => { applyTheme(b.dataset.themeOpt); closeSheets(); }));
   /* navigasi */
   document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => go(b.dataset.go, b.dataset.anchor)));
