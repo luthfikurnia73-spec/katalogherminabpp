@@ -609,7 +609,7 @@ html:is([data-theme='gelap'],[data-theme='tahunbaru']) .leaflet-tile{filter:inve
 
   #page-beranda.active{display:grid;grid-template-columns:1.7fr 1fr;gap:20px 24px;align-items:start}
 
-  #page-beranda>.greet,#page-beranda>.sub,#page-beranda>form.searchbar,#page-beranda>.quick{grid-column:1/-1}
+  #page-beranda>.greet,#page-beranda>.sub,#page-beranda>.updated-line,#page-beranda>form.searchbar,#page-beranda>.quick{grid-column:1/-1}
 
   #page-beranda>form.searchbar{max-width:660px}
 
@@ -1694,6 +1694,11 @@ html[data-theme='natal'] .quick .ic::after,html[data-theme='tahunbaru'] .quick .
         <div class="skin-divider" aria-hidden="true"></div>
         <div class="natal-strip" aria-hidden="true"><svg class="stk" viewBox="0 0 64 64"><use href="#stk-santa"/></svg><svg class="stk" viewBox="0 0 64 64"><use href="#stk-tree"/></svg><svg class="stk" viewBox="0 0 64 64"><use href="#stk-snowman"/></svg><svg class="stk" viewBox="0 0 64 64"><use href="#stk-deer"/></svg><svg class="stk" viewBox="0 0 64 64"><use href="#stk-penguin"/></svg></div>
         <div class="tahunbaru-strip" aria-hidden="true"><svg class="stk" viewBox="0 0 24 24"><use href="#tbx-horn"/></svg><svg class="stk" viewBox="0 0 24 24"><use href="#tbx-firework"/></svg><svg class="stk" viewBox="0 0 24 24"><use href="#tbx-lantern"/></svg><svg class="stk" viewBox="0 0 24 24"><use href="#tbx-clock"/></svg><svg class="stk" viewBox="0 0 24 24"><use href="#tbx-gift"/></svg></div>
+
+        <div class="updated-line" id="homeUpdatedLine">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span><b>Jadwal dokter terakhir diperbarui:</b> <span id="jadwalUpdateHome">…</span> · tersinkron dari SIM-RS tiap 12 jam</span>
+        </div>
 
         <form class="searchbar" id="homeSearch" role="search">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.8-3.8"/></svg>

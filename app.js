@@ -378,15 +378,12 @@ function renderJadwalUpdate() {
   /* #jadwalUpdate HANYA dari waktu sinkron nyata (generatedAt data AFYA).
      Dulu diisi applySettings dari setting jadwal_update ('Oktober 2026')
      dan menimpa isian generatedAt setiap renderAll — tanggal palsu. */
-  const ju = $('jadwalUpdate'); if (!ju) return;
-  if (window.AFYA_JADWAL && AFYA_JADWAL.generatedAt && window.formatWaktuSinkron_)
-    ju.textContent = formatWaktuSinkron_(AFYA_JADWAL.generatedAt);
-  else if (window.AFYA_JADWAL)
-    ju.textContent = 'sesuai data sinkron terakhir';
-  else if (AFYA_GAGAL)
-    ju.textContent = 'belum tersinkron — konfirmasi jadwal ke petugas';
-  else
-    ju.textContent = '…';
+  const teks = (window.AFYA_JADWAL && AFYA_JADWAL.generatedAt && window.formatWaktuSinkron_)
+    ? formatWaktuSinkron_(AFYA_JADWAL.generatedAt)
+    : window.AFYA_JADWAL ? 'sesuai data sinkron terakhir'
+    : AFYA_GAGAL ? 'belum tersinkron — konfirmasi jadwal ke petugas'
+    : '…';
+  ['jadwalUpdate', 'jadwalUpdateHome'].forEach(id => { const el = $(id); if (el) el.textContent = teks; });
 }
 function applySettings() {
   const map = { heroTitle: 'hero_title', heroText: 'hero_text', mcuNote: 'mcu_note', jadwalNote: 'jadwal_note', spgdtText: 'spgdt_text', spgdtSub: 'spgdt_sub', footerText: 'footer_text' };
